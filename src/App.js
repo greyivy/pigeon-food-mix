@@ -409,7 +409,7 @@ function App() {
         <div className="instructions">
           <span role="img" aria-label="instructions">📝</span> <b>How to make your mix:</b><br />
           1. <b>Source your ingredients:</b> Most pigeon foods can be found at feed stores, pet shops, or online. Look for high-quality, clean grains and seeds. Specialty items may be available from bird supply retailers.<br />
-          2. <b>Weigh out each ingredient</b> according to the number of parts shown above. For example, if the mix says 3 parts corn and 1 part peas, use 3 cups of corn and 1 cup of peas (or any other unit, as long as you use the same for all).<br />
+          2. <b>Weigh out each ingredient</b> according to the number of parts shown above. For example, if the mix says 3 parts corn and 1 part peas, you could use 300g of corn and 100g of peas (or any other unit, as long as you use the same for all).<br />
           3. <b>Mix thoroughly</b> in a large container or bucket. Store in a cool, dry place.<br />
           <span role="img" aria-label="tip">💡</span> <i>Tip: You can scale the recipe up or down as needed. Always check for freshness and quality!</i>
         </div>
@@ -454,6 +454,9 @@ function App() {
           <div className="nutrition-comparison-header">
             Nutrition Comparison
           </div>
+          <div className="instructions">
+          <span role="img" aria-label="tip">💡</span> <i>Note: not all nutrients are represented here. A diverse diet should be prioritized for long-term health and wellbeing.</i>
+        </div>
           <table style={{ marginBottom: 12, width: '100%', maxWidth: 700, marginLeft: 0 }}>
             <thead>
               <tr>
