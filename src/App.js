@@ -1,22 +1,240 @@
 import { useState, useEffect } from 'react';
 import './App.css';
 import foods from './foods.js';
-import { calculateIdealMix } from './calculate.js';
+import { calculateIdealMix, mixNutrition } from './calculate.js';
+import { NUTRIENT_RULES, assessNutrient, targetOutsideRange } from './thresholds.js';
+
+const PIGEON_GUIDE = 'https://www.pigeon.guide';
+const MAX_PARTS = 8;
+// Every checked food stays in the mix; uncheck a food to remove it.
+const MIN_MANUAL_AMOUNT = 0.5;
+const STEPPER_STEP = 0.5;
+// Amounts are kept to one decimal place.
+const roundAmount = n => Math.round(n * 10) / 10;
 
 // Ideal nutritional percentages
 const IDEAL = { protein: 14, fat: 3.75, fiber: 4.25 };
 const STORAGE_KEY = 'pigeon-food-app-state-v1';
 
-// Thresholds for coloring and notifications
-const thresholds = {
-  protein: { ideal: 3, red: 8 },
-  fat: { ideal: 3, red: 8 },
-  fiber: { ideal: 6, red: 12 }
+// Foods that were renamed, so selections saved under the old name carry over.
+const RENAMED_FOODS = { Peanuts: 'Peanuts (unsalted)' };
+
+function migrateNames(record) {
+  if (!record) return record;
+  const updated = { ...record };
+  Object.entries(RENAMED_FOODS).forEach(([oldName, newName]) => {
+    if (oldName in updated) {
+      if (!(newName in updated)) updated[newName] = updated[oldName];
+      delete updated[oldName];
+    }
+  });
+  return updated;
+}
+
+const NUTRIENT_KEYS = ['protein', 'fat', 'fiber'];
+const LEVEL_ICONS = { ok: '✓', warning: '!', error: '✕' };
+const LEVEL_LABELS = { ok: 'on target', warning: 'warning', error: 'not recommended' };
+
+const fmtPct = n => `${Number(n.toFixed(1))}%`;
+
+function ExternalLink({ href, children }) {
+  return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
+}
+
+// The address is stored reversed and in pieces, and only put together when
+// someone clicks, so it never appears in the page or the code as plain text
+// for spam bots to scrape.
+const EMAIL_PARTS = ['csimyvi', 'oetsop', 'ten'];
+const reveal = part => part.split('').reverse().join('');
+
+function ContactEmail() {
+  const [email, setEmail] = useState(null);
+  if (!email) {
+    return (
+      <button
+        type="button"
+        className="link-button"
+        onClick={() => setEmail(`${reveal(EMAIL_PARTS[0])}@${reveal(EMAIL_PARTS[1])}.${reveal(EMAIL_PARTS[2])}`)}
+      >
+        Show email address
+      </button>
+    );
+  }
+  return <>Email me at <a href={`mailto:${email}`}>{email}</a>.</>;
+}
+
+function FoodSource({ food }) {
+  if (!food.source) return <span className="source-unverified">Not verified</span>;
+  const detail = [food.source.table, food.note].filter(Boolean).join('. ');
+  return (
+    <>
+      <a href={food.source.url} target="_blank" rel="noopener noreferrer" title={detail}>{food.source.label}</a>
+      {food.note && <span className="source-note">{food.note}</span>}
+    </>
+  );
+}
+
+// Live summary that stays at the top of the screen while there is a mix.
+function StatusBar({ result, targets, assessment }) {
+  // Messages start open on wide screens and folded away on phones.
+  const [open, setOpen] = useState(() =>
+    typeof window === 'undefined' || !window.matchMedia
+      ? true
+      : window.matchMedia('(min-width: 700px)').matches
+  );
+  const issues = NUTRIENT_KEYS.filter(key => assessment[key].level !== 'ok');
+  const worst = issues.some(key => assessment[key].level === 'error') ? 'error' : issues.length ? 'warning' : 'ok';
+
+  return (
+    <div className={`status-bar status-${worst}`} role="status" aria-live="polite">
+      <div className="status-row">
+        <ul className="status-chips" aria-label="Mix nutrition">
+          {NUTRIENT_KEYS.map(key => {
+            const { level } = assessment[key];
+            return (
+              <li key={key} className={`chip chip-${level}`}>
+                <span className="chip-icon" aria-hidden="true">{LEVEL_ICONS[level]}</span>
+                <span className="chip-label">{NUTRIENT_RULES[key].label}</span>
+                <span className="chip-value">{fmtPct(result.nutrition[key])}</span>
+                <span className="chip-target">/ {fmtPct(targets[key])}</span>
+                <span className="visually-hidden">, {LEVEL_LABELS[level]}</span>
+              </li>
+            );
+          })}
+        </ul>
+        <div className="status-actions">
+          {issues.length > 0 ? (
+            <button type="button" className="link-button" aria-expanded={open} onClick={() => setOpen(o => !o)}>
+              {open ? 'Hide details' : `${issues.length} issue${issues.length > 1 ? 's' : ''}`}
+            </button>
+          ) : (
+            <span className="status-ok-text">Ideal mix</span>
+          )}
+          <a href="#step-3" className="status-jump">View mix ↓</a>
+        </div>
+      </div>
+      {open && issues.length > 0 && (
+        <ul className="status-messages">
+          {issues.map(key => (
+            <li key={key} className={`message message-${assessment[key].level}`}>
+              <span aria-hidden="true" className="message-icon">{LEVEL_ICONS[assessment[key].level]}</span>
+              <span>
+                {assessment[key].message}
+                {assessment[key].detail && <span className="message-detail">{assessment[key].detail}</span>}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+// Weight units for the batch calculator. The mix is by weight, so volume
+// units (cups, scoops) are deliberately not offered.
+const UNITS = {
+  g: { label: 'grams (g)', round: n => (n >= 100 ? Math.round(n / 5) * 5 : Math.round(n)) },
+  kg: { label: 'kilograms (kg)', round: n => Math.round(n * 1000) / 1000 },
+  oz: { label: 'ounces (oz)', round: n => Math.round(n * 10) / 10 },
+  lb: { label: 'pounds (lb)', round: n => Math.round(n * 100) / 100 },
 };
 
-function TableCell({ value, isBold, isHeader, ariaLabel }) {
-  if (isHeader) return <th scope="col">{value}</th>;
-  return <td aria-label={ariaLabel} style={isBold ? { fontWeight: 'bold' } : {}}>{value}</td>;
+function ShoppingList({ mix, totalParts, size, unit, onSizeChange, onUnitChange }) {
+  const [copied, setCopied] = useState(false);
+  const batch = parseFloat(size);
+  const valid = Number.isFinite(batch) && batch > 0;
+  const rows = mix.map(([food, parts]) => ({
+    food,
+    parts,
+    amount: valid ? UNITS[unit].round((batch * parts) / totalParts) : null,
+  }));
+
+  const copy = async () => {
+    const text = [
+      `Pigeon seed mix (${batch} ${unit})`,
+      ...rows.map(r => `- ${r.food}: ${r.amount} ${unit}`),
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  return (
+    <div className="shopping">
+      <div className="batch-controls">
+        <label htmlFor="batch-size">I want to make</label>
+        <input
+          id="batch-size"
+          type="number"
+          inputMode="decimal"
+          min={0}
+          step="any"
+          value={size}
+          onChange={e => onSizeChange(e.target.value)}
+        />
+        <select aria-label="Unit" value={unit} onChange={e => onUnitChange(e.target.value)}>
+          {Object.entries(UNITS).map(([key, u]) => <option key={key} value={key}>{u.label}</option>)}
+        </select>
+      </div>
+      {valid ? (
+        <>
+          <ul className="shopping-list" aria-label="Shopping list">
+            {rows.map(r => (
+              <li key={r.food}>
+                <span className="shopping-food">{r.food}</span>
+                <span className="shopping-amount num">{r.amount} {unit}</span>
+              </li>
+            ))}
+          </ul>
+          <div className="shopping-actions">
+            <span className="fine-print">Amounts are rounded, so they may not add up exactly.</span>
+            {navigator.clipboard && (
+              <button type="button" className="button-quiet" onClick={copy}>{copied ? 'Copied!' : 'Copy list'}</button>
+            )}
+          </div>
+        </>
+      ) : (
+        <div className="fine-print">Enter how much mix you want to make.</div>
+      )}
+    </div>
+  );
+}
+
+function TargetField({ nutrient, value, target, onChange }) {
+  const rule = NUTRIENT_RULES[nutrient];
+  const [low, high] = rule.typical;
+  const outside = Number.isFinite(target) ? targetOutsideRange(nutrient, target) : null;
+  const id = `target-${nutrient}`;
+  return (
+    <div className="target-card">
+      <label htmlFor={id} className="target-label">{rule.label}</label>
+      <div className="target-input-wrap">
+        <input
+          id={id}
+          type="number"
+          inputMode="decimal"
+          step={0.25}
+          min={0}
+          max={100}
+          value={value}
+          onChange={onChange}
+          aria-label={`Target ${rule.label} (%)`}
+        />
+        <span className="target-suffix">%</span>
+      </div>
+      <div className="target-hint">Typical {low}–{high}%</div>
+      {outside && (
+        <div className="target-outside">
+          Your target is {outside} the typical range.
+          {nutrient === 'protein' && outside === 'above' && ' Up to 18% can suit hens rearing squabs.'}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function App() {
@@ -25,7 +243,11 @@ function App() {
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
       if (!saved) return null;
-      return saved;
+      return {
+        ...saved,
+        enabledFoods: migrateNames(saved.enabledFoods),
+        manualAmounts: migrateNames(saved.manualAmounts),
+      };
     } catch {
       return null;
     }
@@ -43,72 +265,94 @@ function App() {
     return acc;
   });
   const [search, setSearch] = useState('');
+  const [selectedOnly, setSelectedOnly] = useState(false);
   const [addRow, setAddRow] = useState({ name: '', protein: '', fat: '', fiber: '' });
   const [addRowError, setAddRowError] = useState('');
   const [manualAmounts, setManualAmounts] = useState(initial?.manualAmounts ?? {});
+  const [batchSize, setBatchSize] = useState(initial?.batchSize ?? 1);
+  const [batchUnit, setBatchUnit] = useState(UNITS[initial?.batchUnit] ? initial.batchUnit : 'kg');
   const allFoods = [...foods, ...customFoods];
+  const isCustom = name => customFoods.some(f => f.name === name);
 
-  // Filter foods by search
+  // Targets are kept as typed so a field can be cleared while editing.
+  const targets = { protein: parseFloat(protein), fat: parseFloat(fat), fiber: parseFloat(fiber) };
+  const targetsValid = Object.values(targets).every(Number.isFinite);
+
+  const selectedCount = allFoods.filter(f => enabledFoods[f.name]).length;
+
+  // Filter foods by search and the "selected only" toggle
   const filteredFoods = allFoods.filter(f =>
-    f.name.toLowerCase().includes(search.toLowerCase())
+    f.name.toLowerCase().includes(search.toLowerCase()) && (!selectedOnly || enabledFoods[f.name])
   );
 
   // Ideal mix result
-  const [result, setResult] = useState({ foods: [], nutrition: { protein: 0, fat: 0, fiber: 0 } });
+  const [result, setResult] = useState({ foods: {}, nutrition: { protein: 0, fat: 0, fiber: 0 } });
 
-  // Calculate ideal mix result or recalculate nutrition if manual amounts are set
+  // Calculate ideal mix result, then apply any manual amounts on top of it
   useEffect(() => {
+    if (!targetsValid) return;
+    let cancelled = false;
     async function fetchResult() {
-      let calculatedResult = await calculateIdealMix(
-        { protein, fat, fiber },
-        allFoods.filter((food) => enabledFoods[food.name]),
-        8 // hardcoded max parts
-      );
-      // If manual amounts are set, recalculate nutrition
-      if (manualAmounts && Object.keys(manualAmounts).length > 0) {
-        const foodsList = allFoods.filter((food) => enabledFoods[food.name]);
-        const totalParts = foodsList.reduce((sum, food) => sum + (manualAmounts[food.name] ?? calculatedResult.foods[food.name] ?? 0), 0);
-        const nutrition = { protein: 0, fat: 0, fiber: 0 };
-        foodsList.forEach(food => {
-          const amt = manualAmounts[food.name] ?? calculatedResult.foods[food.name] ?? 0;
-          nutrition.protein += food.protein * amt;
-          nutrition.fat += food.fat * amt;
-          nutrition.fiber += food.fiber * amt;
-        });
-        nutrition.protein /= totalParts || 1;
-        nutrition.fat /= totalParts || 1;
-        nutrition.fiber /= totalParts || 1;
-        // Use manual amounts for foods
-        calculatedResult = {
-          foods: foodsList.reduce((obj, food) => {
-            const amt = manualAmounts[food.name] ?? calculatedResult.foods[food.name] ?? 0;
-            if (amt > 0) obj[food.name] = amt;
-            return obj;
-          }, {}),
-          nutrition
-        };
+      const foodsList = allFoods.filter((food) => enabledFoods[food.name]);
+      const calculated = await calculateIdealMix(targets, foodsList, MAX_PARTS);
+      if (cancelled) return;
+      if (Object.keys(manualAmounts).length === 0) {
+        setResult(calculated);
+        return;
       }
-      setResult(calculatedResult);
+      const amounts = foodsList.map(food => manualAmounts[food.name] ?? calculated.foods[food.name] ?? 0);
+      setResult({
+        foods: foodsList.reduce((obj, food, i) => {
+          obj[food.name] = amounts[i];
+          return obj;
+        }, {}),
+        nutrition: mixNutrition(foodsList, amounts)
+      });
     }
     fetchResult();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [protein, fat, fiber, enabledFoods, customFoods, manualAmounts]);
 
-  // Update enabledFoods when customFoods change
+  // Make sure every custom food has an enabled/disabled entry
   useEffect(() => {
     setEnabledFoods((prev) => {
+      const missing = customFoods.filter(f => !(f.name in prev));
+      if (missing.length === 0) return prev;
       const updated = { ...prev };
-      customFoods.forEach(f => {
-        if (!(f.name in updated)) updated[f.name] = true;
-      });
+      missing.forEach(f => { updated[f.name] = true; });
       return updated;
     });
-    // eslint-disable-next-line
   }, [customFoods]);
 
-  // Reset manual amounts when settings change
-  useEffect(() => {
-    setManualAmounts({});
-  }, [protein, fat, fiber, enabledFoods, customFoods]);
+  // Manual amounts only make sense for the settings they were entered for,
+  // so clear them whenever the user changes targets or ingredients.
+  const clearManualAmounts = () => setManualAmounts({});
+
+  const handleTargetChange = (setter) => (e) => {
+    setter(e.target.value);
+    clearManualAmounts();
+  };
+
+  const toggleFood = (name, checked) => {
+    setEnabledFoods({ ...enabledFoods, [name]: checked });
+    clearManualAmounts();
+  };
+
+  const setAmount = (name, value) => {
+    let val = Number(value);
+    if (!Number.isFinite(val) || val < MIN_MANUAL_AMOUNT) val = MIN_MANUAL_AMOUNT;
+    setManualAmounts(prev => ({ ...prev, [name]: roundAmount(val) }));
+  };
+
+  const hasMix = Object.values(result.foods).some(amount => amount > 0);
+  const totalParts = Object.values(result.foods).reduce((a, b) => a + b, 0);
+  const assessment = NUTRIENT_KEYS.reduce((acc, key) => {
+    acc[key] = hasMix && targetsValid
+      ? assessNutrient(key, result.nutrition[key], targets[key])
+      : { level: 'ok', message: '' };
+    return acc;
+  }, {});
 
   // Persist to localStorage on any relevant state change
   useEffect(() => {
@@ -120,23 +364,33 @@ function App() {
         fiber,
         customFoods,
         enabledFoods,
-        manualAmounts
+        manualAmounts,
+        batchSize,
+        batchUnit
       })
     );
-  }, [protein, fat, fiber, customFoods, enabledFoods, manualAmounts]);
+  }, [protein, fat, fiber, customFoods, enabledFoods, manualAmounts, batchSize, batchUnit]);
 
   // Set document title
   useEffect(() => {
     document.title = 'Pigeon Food Mix Calculator';
-    // No cleanup needed
   }, []);
 
-  // Inline add row handler
+  // Add a custom food
   const handleAddRow = (e) => {
     e.preventDefault();
-    const { name, protein, fat, fiber } = addRow;
-    if (!name.trim() || isNaN(protein) || isNaN(fat) || isNaN(fiber)) {
+    const { name } = addRow;
+    const values = [addRow.protein, addRow.fat, addRow.fiber].map(v => (v === '' ? NaN : Number(v)));
+    if (!name.trim() || !values.every(Number.isFinite)) {
       setAddRowError('Please fill all fields with valid values.');
+      return;
+    }
+    if (values.some(v => v < 0 || v > 100)) {
+      setAddRowError('Protein, fat and fiber must each be between 0 and 100%.');
+      return;
+    }
+    if (values.reduce((a, b) => a + b, 0) > 100) {
+      setAddRowError('Protein, fat and fiber together cannot be more than 100%.');
       return;
     }
     if (allFoods.some(f => f.name.toLowerCase() === name.trim().toLowerCase())) {
@@ -145,19 +399,21 @@ function App() {
     }
     const newFood = {
       name: name.trim(),
-      protein: Number(protein),
-      fat: Number(fat),
-      fiber: Number(fiber)
+      protein: values[0],
+      fat: values[1],
+      fiber: values[2]
     };
     setCustomFoods([...customFoods, newFood]);
     setEnabledFoods({ ...enabledFoods, [newFood.name]: true });
     setAddRow({ name: '', protein: '', fat: '', fiber: '' });
     setAddRowError('');
+    clearManualAmounts();
   };
 
   // Remove a custom food
   const handleDeleteCustom = (name) => {
     setCustomFoods(customFoods.filter(f => f.name !== name));
+    clearManualAmounts();
     setEnabledFoods(prev => {
       const updated = { ...prev };
       delete updated[name];
@@ -167,12 +423,15 @@ function App() {
 
   // Reset all state to default
   const handleReset = () => {
+    if (!window.confirm('Start over? This clears your targets, selected foods and custom foods.')) return;
     setProtein(IDEAL.protein);
     setFat(IDEAL.fat);
     setFiber(IDEAL.fiber);
     setCustomFoods([]);
     setAddRow({ name: '', protein: '', fat: '', fiber: '' });
     setAddRowError('');
+    setSearch('');
+    setSelectedOnly(false);
     setEnabledFoods(foods.reduce((acc, food) => {
       acc[food.name] = false;
       return acc;
@@ -181,317 +440,312 @@ function App() {
     localStorage.removeItem(STORAGE_KEY);
   };
 
-  return (
-    <main className="App app-main">
-      <header className="pigeon-header">
-        <span role="img" aria-label="pigeon" className="pigeon-emoji">🕊️</span>
-        <h1 className="pigeon-title">Pigeon Food Mix Calculator</h1>
-        <div className="pigeon-subtitle">
-          <span role="img" aria-label="grain">🌾</span> Friendly, easy pigeon nutrition <span role="img" aria-label="seedling">🌱</span>
-        </div>
-      </header>
-      {/* Step 1: Desired Nutrition */}
-      <section className="pigeon-step" aria-labelledby="step1-heading">
-        <h2 id="step1-heading">Step 1: Choose Desired Nutrition <span role="img" aria-label="target">🎯</span></h2>
-        <p className="step-description" style={{ marginBottom: 14 }}>
-          Enter your desired nutritional percentages for the final mix. All percentages are by weight, not by volume.
-        </p>
-        <div className="instructions">
-          <span role="img" aria-label="info">ℹ️</span> <b>Notes on ideal percentages:</b><br />
-          <b>Protein:</b> 13–15% is typical for most pigeons. Too low can cause poor growth; too high can stress kidneys.<br />
-          <b>Fat:</b> 2.5–5% is a good range. Too much can cause obesity; too little can reduce energy.<br />
-          <b>Fiber:</b> 2.5–6% is usually fine. Fiber is more flexible, but very high or low values can affect digestion.
+  const addRowComplete = addRow.name && addRow.protein && addRow.fat && addRow.fiber;
 
-          <details style={{ marginTop: 12, marginBottom: 4 }}>
-            <summary style={{ cursor: 'pointer', fontWeight: 'bold' }}>More on nutrition recommendations</summary>
-            <div style={{ marginTop: 8 }}>
-              <b>Protein:</b> Some breeders use up to 18% protein for actively breeding hens, based on a <a target="_blank" rel="noopener noreferrer" href="https://www.researchgate.net/publication/248626757_Nutrition_of_the_domestic_pigeon_Columba_livia_domestica">study from the Laboratory of Animal Nutrition in Belgium</a>. This study found 18% optimal for parents rearing squabs, and other research suggests 12–18% is the general range. However, unless your pigeon is a rearing hen, 18% is likely too high—excess protein can stress internal organs.<br /><br />
-              <b>Fat:</b> There’s less research on optimal fat, but the same study notes that crop milk for squabs in their first week contains 9–13% fat, which is the highest fat intake of their lives. Most commercial pigeon feeds (“all rounders” like <a target="_blank" rel="noopener noreferrer" href="https://www.chewy.com/versele-laga-classic-pigeon-food/dp/259128">VL Classic</a>, <a target="_blank" rel="noopener noreferrer" href="https://dmfnaturecenter.com/product/breeder-pigeon-mix-15/">Des Moines</a>, <a target="_blank" rel="noopener noreferrer" href="https://www.aejames.com/products/pigeon-feeds/all-round/countrywide-all-rounder/">Country Wide</a>) have 2.5–5% crude fat.<br /><br />
-              <b>Fiber:</b> There aren’t many studies focused on fiber, but commercial mixes usually fall between 2.5–6%. Fiber is more forgiving, so a bit above or below is generally fine.<br /><br />
-              <b>Special cases:</b> You might want higher fat for outdoor birds in harsh winters or for rehabilitating emaciated rescues. For indoor or mild-climate birds with plenty of food, the above ranges are a good baseline.<br /><br />
-              <a href="https://www.pigeon.guide/diet" target="_blank" rel="noopener noreferrer"><b>More info on pigeon diet from pigeon.guide</b></a>
+  return (
+    <div className="page">
+      {hasMix && targetsValid && <StatusBar result={result} targets={targets} assessment={assessment} />}
+
+      <main className="App">
+        <header className="site-header">
+          <h1><span aria-hidden="true">🕊️</span> Pigeon Food Mix Calculator</h1>
+          <p className="tagline">Build a balanced seed mix from the grains and seeds you can get.</p>
+          <p className="tagline-small">
+            New to pigeon care? Start at <ExternalLink href={PIGEON_GUIDE}>pigeon.guide</ExternalLink>.
+          </p>
+        </header>
+
+        {/* Step 1: Desired Nutrition */}
+        <section className="card" aria-labelledby="step-1-heading" id="step-1">
+          <h2 id="step-1-heading"><span className="step-number">1</span> Set your targets</h2>
+          <p className="lead">
+            Enter the protein, fat and fiber you want in the finished mix. All percentages are by weight, not by volume.
+          </p>
+          <div className="target-grid">
+            <TargetField nutrient="protein" value={protein} target={targets.protein} onChange={handleTargetChange(setProtein)} />
+            <TargetField nutrient="fat" value={fat} target={targets.fat} onChange={handleTargetChange(setFat)} />
+            <TargetField nutrient="fiber" value={fiber} target={targets.fiber} onChange={handleTargetChange(setFiber)} />
+          </div>
+          <details className="notes">
+            <summary>About these numbers</summary>
+            <div className="notes-body">
+              <p><b>Protein:</b> 13–15% is typical for most pigeons. Too low can cause poor growth; too high can stress kidneys.
+                Some breeders use up to 18% for actively breeding hens, based on a{' '}
+                <ExternalLink href="https://www.researchgate.net/publication/248626757_Nutrition_of_the_domestic_pigeon_Columba_livia_domestica">study from the Laboratory of Animal Nutrition in Belgium</ExternalLink>.
+                That study found 18% optimal for parents rearing squabs, and other research suggests 12–18% is the general range.
+                Unless your pigeon is a rearing hen, 18% is likely too high—excess protein can stress internal organs.</p>
+              <p><b>Fat:</b> 2.5–5% is a good range. Too much can cause obesity; too little can reduce energy.
+                There’s less research on optimal fat, but the same study notes that crop milk for squabs in their first week contains 9–13% fat,
+                the highest fat intake of their lives. Most commercial pigeon feeds (“all rounders” like{' '}
+                <ExternalLink href="https://www.chewy.com/versele-laga-classic-pigeon-food/dp/259128">VL Classic</ExternalLink>,{' '}
+                <ExternalLink href="https://dmfnaturecenter.com/product/breeder-pigeon-mix-15/">Des Moines</ExternalLink>,{' '}
+                <ExternalLink href="https://www.aejames.com/products/pigeon-feeds/all-round/countrywide-all-rounder/">Country Wide</ExternalLink>) have 2.5–5% crude fat.</p>
+              <p><b>Fiber:</b> 2.5–6% is usually fine. There aren’t many studies focused on fiber, but commercial mixes usually fall in this range.
+                Fiber is more forgiving, so a bit above or below is generally fine.</p>
+              <p><b>Special cases:</b> You might want higher fat for outdoor birds in harsh winters or for rehabilitating emaciated rescues.
+                For indoor or mild-climate birds with plenty of food, the ranges above are a good baseline.</p>
+              <p><ExternalLink href={`${PIGEON_GUIDE}/diet`}>More on pigeon diet from pigeon.guide</ExternalLink></p>
             </div>
           </details>
-        </div>
-        <table className="nutrition-table">
-          <thead>
-            <tr>
-              <TableCell value="Nutrient" isHeader />
-              <TableCell value="Target (%)" isHeader />
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <TableCell value="Protein" ariaLabel="Protein" />
-              <td>
-                <input type="number" value={protein} onChange={e => setProtein(Number(e.target.value))} min={0} max={100} className="nutrition-input" aria-label="Target Protein (%)" />
-              </td>
-            </tr>
-            <tr>
-              <TableCell value="Fat" ariaLabel="Fat" />
-              <td>
-                <input type="number" value={fat} onChange={e => setFat(Number(e.target.value))} min={0} max={100} className="nutrition-input" aria-label="Target Fat (%)" />
-              </td>
-            </tr>
-            <tr>
-              <TableCell value="Fiber" ariaLabel="Fiber" />
-              <td>
-                <input type="number" value={fiber} onChange={e => setFiber(Number(e.target.value))} min={0} max={100} className="nutrition-input" aria-label="Target Fiber (%)" />
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
-      {/* Step 2: Choose Ingredients */}
-      <section className="pigeon-step">
-        <h2>Step 2: Choose Ingredients <span role="img" aria-label="ingredients">🥣</span></h2>
-        <p className="step-description" style={{ marginBottom: 14 }}>
-          Select the foods you want to include in your mix. You can add custom foods at the bottom of the table. Use the search box to filter foods.
-        </p>
-        {/* Nutrient difference notifications */}
-        {(() => {
-          const diffs = [
-            { label: 'Protein', key: 'protein', diff: Math.abs(result.nutrition.protein - protein), value: result.nutrition.protein, target: protein },
-            { label: 'Fat', key: 'fat', diff: Math.abs(result.nutrition.fat - fat), value: result.nutrition.fat, target: fat },
-            { label: 'Fiber', key: 'fiber', diff: Math.abs(result.nutrition.fiber - fiber), value: result.nutrition.fiber, target: fiber }
-          ];
-          const notifications = diffs.map(d => {
-            if (isNaN(d.diff)) return null;
-            if (d.diff > thresholds[d.key].red) {
-              return (
-                <div className="pigeon-bubble pigeon-error" key={d.key + "-red"}>
-                  <span role="img" aria-label="error" style={{ fontSize: '1.3em' }}>🛑</span>
-                  <span>
-                    <b>{d.label} is more than {thresholds[d.key].red}% away from your target.</b> ({d.value?.toFixed(1)}% vs {d.target}%)<br />
-                    This mix is not recommended for {d.label.toLowerCase()}.
-                  </span>
-                </div>
-              );
-            }
-            if (d.diff > thresholds[d.key].ideal) {
-              return (
-                <div className="pigeon-bubble pigeon-warning" key={d.key + "-yellow"}>
-                  <span role="img" aria-label="warning" style={{ fontSize: '1.3em' }}>⚠️</span>
-                  <span>
-                    <b>{d.label} is more than {thresholds[d.key].ideal}% away from your target.</b> ({d.value?.toFixed(1)}% vs {d.target}%)<br />
-                    Try adjusting your ingredient selection for a closer match.
-                  </span>
-                </div>
-              );
-            }
-            return null;
-          });
-          const allInRange = diffs.every(d => d.diff <= thresholds[d.key].ideal && !isNaN(d.diff));
-          if (allInRange && Object.keys(result.foods).length > 0) {
-            notifications.push(
-              <div className="pigeon-bubble pigeon-success" key="all-ideal">
-                <span role="img" aria-label="check" style={{ fontSize: '1.3em' }}>✅</span>
-                <span>
-                  <b>Great job!</b> All nutrients are within their ideal range of your target. This is an <b>ideal mix</b>.
-                </span>
-              </div>
-            );
-          }
-          return notifications;
-        })()}
-        <input
-          className="food-search"
-          type="text"
-          placeholder="Search foods..."
-          value={search}
-          onChange={e => setSearch(e.target.value)}
-        />
-        <div className="table-container">
-          <table>
-            <thead>
-              <tr>
-                <th style={{ minWidth: 36, width: 48, padding: 0 }}></th>
-                <th>Food</th>
-                <th>Protein</th>
-                <th>Fat</th>
-                <th>Fiber</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredFoods.map((food) => (
-                <tr key={food.name}>
-                  <td style={{ minWidth: 36, width: 48, padding: 0 }} data-label="Include">
-                    <input
-                      type="checkbox"
-                      checked={!!enabledFoods[food.name]}
-                      onChange={(e) => {
-                        setEnabledFoods({ ...enabledFoods, [food.name]: e.target.checked });
-                      }}
-                    />
-                  </td>
-                  <td data-label="Food">{food.name}</td>
-                  <td data-label="Protein">{food.protein}%</td>
-                  <td data-label="Fat">{food.fat}%</td>
-                  <td data-label="Fiber">{food.fiber}%</td>
-                  <td data-label="">
-                    {customFoods.some(f => f.name === food.name) && (
-                      <button type="button" onClick={() => handleDeleteCustom(food.name)} className="button-delete">Delete</button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-              <tr className="add-row">
-                <td style={{ minWidth: 36, width: 48, padding: 0 }}></td>
-                <td>
-                  <input
-                    type="text"
-                    placeholder="Add new food"
-                    value={addRow.name}
-                    onChange={e => setAddRow({ ...addRow, name: e.target.value })}
-                    minLength={2}
-                    maxLength={32}
-                    pattern="[A-Za-z0-9 .,'-]+"
-                    title="Name should be 2-32 characters and only contain letters, numbers, spaces, and .,'-"
-                    className="input-new-food"
-                  />
-                </td>
-                <td>
-                  <input
-                    type="number"
-                    placeholder="Protein %"
-                    value={addRow.protein}
-                    onChange={e => setAddRow({ ...addRow, protein: e.target.value })}
-                    min={0}
-                    max={100}
-                    step={0.01}
-                    inputMode="decimal"
-                    className="input-nutrition"
-                  />
-                </td>
-                <td>
-                  <input
-                    type="number"
-                    placeholder="Fat %"
-                    value={addRow.fat}
-                    onChange={e => setAddRow({ ...addRow, fat: e.target.value })}
-                    min={0}
-                    max={100}
-                    step={0.01}
-                    inputMode="decimal"
-                    className="input-nutrition"
-                  />
-                </td>
-                <td>
-                  <input
-                    type="number"
-                    placeholder="Fiber %"
-                    value={addRow.fiber}
-                    onChange={e => setAddRow({ ...addRow, fiber: e.target.value })}
-                    min={0}
-                    max={100}
-                    step={0.01}
-                    inputMode="decimal"
-                    className="input-nutrition"
-                  />
-                </td>
-                <td>
-                  <button type="button" onClick={handleAddRow} disabled={!addRow.name || !addRow.protein || !addRow.fat || !addRow.fiber} className="button-add">Add</button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        {addRowError && <div className="error-message">{addRowError}</div>}
-      </section>
-      {/* Step 3: Mix Food */}
-      <section className="pigeon-step">
-        <h2>Step 3: Mix Food <span role="img" aria-label="mix">🧑‍🍳</span></h2>
-        <p className="step-description" style={{ marginBottom: 14 }}>
-          The result below shows the best mix (by <b>weight</b>) to match your target. All percentages are by weight, not by volume.
-        </p>
-        {/* Instructions for making the mix and sourcing ingredients */}
-        <div className="instructions">
-          <span role="img" aria-label="instructions">📝</span> <b>How to make your mix:</b><br />
-          1. <b>Source your ingredients:</b> Most pigeon foods can be found at feed stores, pet shops, or online. Look for high-quality, clean grains and seeds. Specialty items may be available from bird supply retailers.<br />
-          2. <b>Weigh out each ingredient</b> according to the number of parts shown above. For example, if the mix says 3 parts corn and 1 part peas, you could use 300g of corn and 100g of peas (or any other unit, as long as you use the same for all).<br />
-          3. <b>Mix thoroughly</b> in a large container or bucket. Store in a cool, dry place.<br />
-          <span role="img" aria-label="tip">💡</span> <i>Tip: You can scale the recipe up or down as needed. Always check for freshness and quality!</i>
-        </div>
-        <div style={{ overflowX: 'auto', marginBottom: 18 }}>
-          {Object.keys(result.foods).length === 0 ? (
-            <div className="result-empty">No mix to show yet. Select or add foods to see a result.</div>
-          ) : (
-            <table>
-              <thead>
-                <tr>
-                  <th>Food</th>
-                  <th>Amount</th>
-                </tr>
-              </thead>
-              <tbody>
-                {Object.entries(result.foods).map(([food, amount]) => (
-                  <tr key={food}>
-                    <td data-label="Food">{food}</td>
-                    <td data-label="Amount">
-                      <input
-                        type="number"
-                        min={0.05}
-                        step={0.05}
-                        value={manualAmounts[food] ?? amount}
-                        onChange={e => {
-                          let val = Number(e.target.value);
-                          if (isNaN(val) || val < 0.1) val = 0.1;
-                          setManualAmounts(prev => ({ ...prev, [food]: val }));
-                        }}
-                        style={{ width: 60 }}
-                        aria-label={`Amount for ${food}`}
-                      /> part{(manualAmounts[food] ?? amount) !== 1 && 's'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-        {/* Stats table moved below the mix */}
-        <div style={{ marginTop: 18, marginBottom: 4 }}>
-          <div className="nutrition-comparison-header">
-            Nutrition Comparison
+        </section>
+
+        {/* Step 2: Choose Ingredients */}
+        <section className="card" aria-labelledby="step-2-heading" id="step-2">
+          <h2 id="step-2-heading"><span className="step-number">2</span> Choose ingredients</h2>
+          <p className="lead">
+            Tick the foods you want in your mix. Every food you tick will be used, so choose a good variety.
+            We recommend seeing what your pigeons will willingly eat, and over time removing ingredients they never touch.
+          </p>
+          <p className="fine-print">
+            Values are by weight, with fiber as crude fiber (as on feed labels), from{' '}
+            <ExternalLink href="https://www.feedipedia.org/">Feedipedia</ExternalLink> where available.
+            Not sure what's safe to feed? See the <ExternalLink href={`${PIGEON_GUIDE}/diet`}>pigeon.guide diet page</ExternalLink>.
+          </p>
+
+          <div className="food-toolbar">
+            <input
+              className="search"
+              type="search"
+              placeholder="Search foods…"
+              aria-label="Search foods"
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+            />
+            <label className="toggle">
+              <input type="checkbox" checked={selectedOnly} onChange={e => setSelectedOnly(e.target.checked)} />
+              Selected only
+            </label>
+            <span className="selected-count">{selectedCount} selected</span>
           </div>
-          <div className="instructions">
-          <span role="img" aria-label="tip">💡</span> <i>Note: not all nutrients are represented here. A diverse diet should be prioritized for long-term health and wellbeing.</i>
-        </div>
-          <table style={{ marginBottom: 12, width: '100%', maxWidth: 700, marginLeft: 0 }}>
-            <thead>
-              <tr>
-                <th>Nutrient</th>
-                <th>Desired (%)</th>
-                <th>Result (%)</th>
-                <th>Difference</th>
-              </tr>
-            </thead>
-            <tbody>
-              {['protein', 'fat', 'fiber'].map((nutrient) => {
-                const diff = result.nutrition[nutrient] - (nutrient === 'protein' ? protein : nutrient === 'fat' ? fat : fiber);
-                const absDiff = Math.abs(diff);
-                let diffStyle = {};
-                if (!isNaN(absDiff)) {
-                  if (absDiff > thresholds[nutrient].red) diffStyle = { color: '#c00', fontWeight: 'bold' };
-                  else if (absDiff > thresholds[nutrient].ideal) diffStyle = { color: '#e6a700', fontWeight: 'bold' };
-                }
+
+          <div className="food-list-wrap">
+            <div className="food-row food-head" aria-hidden="true">
+              <span />
+              <span>Food</span>
+              <span className="num">Protein</span>
+              <span className="num">Fat</span>
+              <span className="num">Fiber</span>
+              <span>Source</span>
+            </div>
+            <ul className="food-list" aria-label="Foods">
+              {filteredFoods.map(food => {
+                const checked = !!enabledFoods[food.name];
                 return (
-                  <tr key={nutrient}>
-                    <td style={{ textTransform: 'capitalize' }}>{nutrient}</td>
-                    <td>{nutrient === 'protein' ? protein : nutrient === 'fat' ? fat : fiber}%</td>
-                    <td style={{ fontWeight: 'bold' }}>{!isNaN(result.nutrition[nutrient]) ? result.nutrition[nutrient].toFixed(1) + '%' : ''}</td>
-                    <td style={diffStyle}>
-                      {isNaN(diff) || result.nutrition[nutrient] === undefined ? '' : (absDiff < 0.05 ? '0.0%' : diff.toFixed(1) + '%')}
-                    </td>
-                  </tr>
+                  <li key={food.name} className={`food-row${checked ? ' is-selected' : ''}`}>
+                    <label className="food-pick">
+                      <input type="checkbox" checked={checked} onChange={e => toggleFood(food.name, e.target.checked)} />
+                      <span className="food-name">{food.name}</span>
+                      <span className="food-nums">
+                        <span className="num" data-label="Protein">{food.protein}%</span>
+                        <span className="num" data-label="Fat">{food.fat}%</span>
+                        <span className="num" data-label="Fiber">{food.fiber}%</span>
+                      </span>
+                    </label>
+                    <span className="food-source">
+                      {/* Custom foods are the user's own, so they get a Delete button instead of a source. */}
+                      {isCustom(food.name) ? (
+                        <button type="button" onClick={() => handleDeleteCustom(food.name)} className="button-small button-danger">Delete</button>
+                      ) : (
+                        <FoodSource food={food} />
+                      )}
+                    </span>
+                  </li>
                 );
               })}
-            </tbody>
-          </table>
-        </div>
-        <button onClick={handleReset} className="button-delete">Start Over</button>
-      </section>
-    </main >
+              {filteredFoods.length === 0 && (
+                <li className="food-empty">No foods match your search.</li>
+              )}
+            </ul>
+            <form className="food-row add-row" onSubmit={handleAddRow} aria-label="Add your own food">
+              <span className="add-plus" aria-hidden="true">+</span>
+              <input
+                type="text"
+                placeholder="Add your own food"
+                aria-label="New food name"
+                value={addRow.name}
+                onChange={e => setAddRow({ ...addRow, name: e.target.value })}
+                maxLength={32}
+              />
+              {['protein', 'fat', 'fiber'].map(key => (
+                <input
+                  key={key}
+                  type="number"
+                  className="num"
+                  placeholder={`${NUTRIENT_RULES[key].label} %`}
+                  aria-label={`New food ${NUTRIENT_RULES[key].label} (%)`}
+                  value={addRow[key]}
+                  onChange={e => setAddRow({ ...addRow, [key]: e.target.value })}
+                  min={0}
+                  max={100}
+                  step={0.01}
+                  inputMode="decimal"
+                />
+              ))}
+              <button type="submit" className="button-small" disabled={!addRowComplete}>Add</button>
+            </form>
+          </div>
+          {addRowError && <div className="message message-error" role="alert">{addRowError}</div>}
+        </section>
+
+        {/* Step 3: Mix Food */}
+        <section className="card" aria-labelledby="step-3-heading" id="step-3">
+          <h2 id="step-3-heading"><span className="step-number">3</span> Your mix</h2>
+          <p className="lead">
+            The result below shows the best mix (by <b>weight</b>) to match your target. All percentages are by weight, not by volume.
+          </p>
+          <p className="fine-print">
+            The calculator only looks at the numbers, though, so the result may not suit what your pigeons actually eat,
+            what you can buy, or other practical concerns. Some ingredients, such as filler seeds like red milo, may end up
+            in larger amounts than you'd like. Adjust the amounts below or change your ingredient selection until the mix makes sense for your birds.
+          </p>
+
+          {!hasMix ? (
+            <div className="result-empty">No mix to show yet. Select or add foods to see a result.</div>
+          ) : (
+            <>
+              {Object.keys(manualAmounts).length > 0 && (
+                <div className="adjusted-note" role="note">
+                  <span className="adjusted-icon" aria-hidden="true">✏️</span>
+                  <span className="adjusted-text">
+                    <b>You've adjusted the amounts.</b> The nutrition below reflects your changes.
+                  </span>
+                  <button type="button" className="button-small" onClick={clearManualAmounts}>Reset to suggested mix</button>
+                </div>
+              )}
+              <ul className="mix-list" aria-label="Mix amounts">
+                {Object.entries(result.foods).map(([food, amount]) => {
+                  const value = manualAmounts[food] ?? amount;
+                  const share = totalParts > 0 ? (amount / totalParts) * 100 : 0;
+                  return (
+                    <li key={food} className="mix-row">
+                      <span className="mix-name">{food}</span>
+                      <span className="mix-share" title={`${fmtPct(share)} of the mix by weight`}>
+                        <span className="mix-bar"><span className="mix-bar-fill" style={{ width: `${share}%` }} /></span>
+                        <span className="mix-share-label">{Math.round(share)}%</span>
+                      </span>
+                      <span className="stepper">
+                        <button
+                          type="button"
+                          aria-label={`Less ${food}`}
+                          onClick={() => setAmount(food, value - STEPPER_STEP)}
+                          disabled={value <= MIN_MANUAL_AMOUNT}
+                        >−</button>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          min={MIN_MANUAL_AMOUNT}
+                          step={0.1}
+                          value={roundAmount(value)}
+                          onChange={e => {
+                            // Accept valid amounts as they're typed; anything below the
+                            // minimum is corrected when the field loses focus.
+                            const val = Number(e.target.value);
+                            if (e.target.value !== '' && Number.isFinite(val) && val >= MIN_MANUAL_AMOUNT) setAmount(food, val);
+                          }}
+                          onBlur={e => {
+                            const val = Number(e.target.value);
+                            if (e.target.value === '' || !Number.isFinite(val) || val < MIN_MANUAL_AMOUNT) {
+                              e.target.value = String(MIN_MANUAL_AMOUNT);
+                              setAmount(food, MIN_MANUAL_AMOUNT);
+                            }
+                          }}
+                          aria-label={`Amount for ${food}`}
+                        />
+                        <button type="button" aria-label={`More ${food}`} onClick={() => setAmount(food, value + STEPPER_STEP)}>+</button>
+                        <span className="stepper-unit">part{value !== 1 && 's'}</span>
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+
+              <h3>Nutrition</h3>
+              <div className="compare" role="table" aria-label="Nutrition comparison">
+                <div className="compare-row compare-head" role="row">
+                  <span role="columnheader">Nutrient</span>
+                  <span role="columnheader" className="num">Target</span>
+                  <span role="columnheader" className="num">Mix</span>
+                  <span role="columnheader" className="num">Difference</span>
+                </div>
+                {NUTRIENT_KEYS.map(key => {
+                  const diff = result.nutrition[key] - targets[key];
+                  const level = assessment[key].level;
+                  return (
+                    <div className="compare-row" role="row" key={key}>
+                      <span role="cell">{NUTRIENT_RULES[key].label}</span>
+                      <span role="cell" className="num">{fmtPct(targets[key])}</span>
+                      <span role="cell" className="num strong">{fmtPct(result.nutrition[key])}</span>
+                      <span role="cell" className={`num diff diff-${level}`}>
+                        <span aria-hidden="true">{LEVEL_ICONS[level]} </span>
+                        {Math.abs(diff) < 0.05 ? '0.0' : `${diff > 0 ? '+' : ''}${diff.toFixed(1)}`} pts
+                        <span className="visually-hidden">, {LEVEL_LABELS[level]}</span>
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="callout callout-important">
+                <span className="callout-icon" aria-hidden="true">⚠️</span>
+                <div>
+                  <b>Not all nutrients are represented here.</b> This calculator only balances protein, fat and fiber.
+                  It doesn't account for micronutrients such as vitamins, minerals and amino acids. A diverse diet should be
+                  prioritized for long-term health and wellbeing.
+                  See <ExternalLink href={`${PIGEON_GUIDE}/diet`}>pigeon.guide</ExternalLink> for more on a balanced pigeon diet.
+                </div>
+              </div>
+            </>
+          )}
+
+          <div className="callout callout-important">
+            <span className="callout-icon" aria-hidden="true">⚠️</span>
+            <div>
+              <b>Seeds don't provide enough calcium or vitamin D3.</b> Pigeons need calcium for strong bones and eggshells,
+              and vitamin D3 to absorb that calcium. They make D3 from <b>UVB light</b> (unfiltered sunlight, or a{' '}
+              <ExternalLink href={`${PIGEON_GUIDE}/uv-lighting`}>bird UVB lamp</ExternalLink>{' '}
+              for indoor birds), or can get it from a supplement. Without enough of both, birds can develop weak bones,
+              egg-laying problems and other illnesses. Offer pigeon grit with a calcium source alongside this mix.{' '}
+              <ExternalLink href={`${PIGEON_GUIDE}/grit`}>Learn about grit, calcium and supplements on pigeon.guide</ExternalLink>.
+            </div>
+          </div>
+
+          <div className="card-footer">
+            <button type="button" onClick={handleReset} className="button-quiet">Start over</button>
+          </div>
+        </section>
+
+        {/* Step 4: Make the mix */}
+        <section className="card" aria-labelledby="step-4-heading" id="step-4">
+          <h2 id="step-4-heading"><span className="step-number">4</span> Make your mix</h2>
+          {hasMix ? (
+            <>
+              <p className="lead">Choose how much to make, and we'll work out how much of each ingredient to weigh out.</p>
+              <ShoppingList
+                mix={Object.entries(result.foods)}
+                totalParts={totalParts}
+                size={batchSize}
+                unit={batchUnit}
+                onSizeChange={setBatchSize}
+                onUnitChange={setBatchUnit}
+              />
+            </>
+          ) : (
+            <p className="lead">Once you have a mix, you'll get a shopping list for the amount you want to make here.</p>
+          )}
+          <h3>Steps</h3>
+          <ol className="how-to">
+            <li><b>Source your ingredients.</b> Most pigeon foods can be found at feed stores, pet shops, or online. Look for high-quality, clean grains and seeds. Specialty items may be available from bird supply retailers.</li>
+            <li><b>Weigh out each ingredient</b> using the list above. Measure by weight, not by volume: a cup of peas weighs much more than a cup of millet.</li>
+            <li><b>Mix thoroughly</b> in a large container or bucket. Store in a cool, dry place.</li>
+            <li><b>Watch what gets eaten.</b> Over time, drop ingredients your pigeons never touch and recalculate.</li>
+          </ol>
+          <p className="fine-print">Always check ingredients for freshness and quality!</p>
+        </section>
+
+        <footer className="site-footer">
+          Questions? Comments? Concerns? <ContactEmail />
+        </footer>
+      </main>
+    </div>
   );
 }
 
