@@ -6,7 +6,8 @@
 //
 // Format (version 1), as JSON then base64url:
 //   { v: 1, t: [protein, fat, fiber], f: [built-in food names],
-//     c: [[name, protein, fat, fiber], ...], a: { name: parts }, b: [size, unit] }
+//     c: [[name, protein, fat, fiber], ...], a: { name: parts }, b: [size, unit],
+//     m: maximum parts per ingredient }
 
 export const SHARE_PARAM = 'mix';
 const VERSION = 1;
@@ -24,7 +25,7 @@ const fromBase64Url = code => {
 const isPercent = n => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 100;
 const isName = s => typeof s === 'string' && s.trim().length > 0 && s.length <= MAX_NAME_LENGTH;
 
-export function encodeShare({ targets, builtInNames, customFoods, amounts, batchSize, batchUnit }) {
+export function encodeShare({ targets, builtInNames, customFoods, amounts, batchSize, batchUnit, maxParts }) {
   const payload = {
     v: VERSION,
     t: [targets.protein, targets.fat, targets.fiber],
@@ -34,6 +35,7 @@ export function encodeShare({ targets, builtInNames, customFoods, amounts, batch
   if (Object.keys(amounts).length > 0) payload.a = amounts;
   const size = parseFloat(batchSize);
   if (Number.isFinite(size) && size > 0) payload.b = [size, batchUnit];
+  if (Number.isInteger(maxParts)) payload.m = maxParts;
   return toBase64Url(JSON.stringify(payload));
 }
 
@@ -80,6 +82,7 @@ export function decodeShare(code) {
     customFoods,
     amounts,
     batch,
+    maxParts: Number.isInteger(data.m) && data.m > 0 && data.m <= 100 ? data.m : null,
   };
 }
 

@@ -2,16 +2,29 @@ import { useState, useEffect } from 'react';
 import './App.css';
 import foods from './foods.js';
 import { calculateIdealMix, mixNutrition } from './calculate.js';
-import { NUTRIENT_RULES, assessNutrient, targetOutsideRange } from './thresholds.js';
+import { NUTRIENT_RULES, assessNutrient, assessVariety, targetOutsideRange } from './thresholds.js';
 import { SHARE_PARAM, decodeShare, encodeShare, shareUrl, urlWithoutShare } from './share.js';
 
 const PIGEON_GUIDE = 'https://www.pigeon.guide';
-const MAX_PARTS = 8;
-// Every checked food stays in the mix; uncheck a food to remove it.
-const MIN_MANUAL_AMOUNT = 0.5;
-const STEPPER_STEP = 0.5;
-// Amounts are kept to one decimal place.
-const roundAmount = n => Math.round(n * 10) / 10;
+// The most parts any one food can have in a suggested mix. Higher is more
+// precise but harder to measure out.
+const DEFAULT_MAX_PARTS = 8;
+const MAX_PARTS_OPTIONS = Array.from({ length: 19 }, (_, i) => i + 2); // 2–20
+const validMaxParts = n => (MAX_PARTS_OPTIONS.includes(n) ? n : null);
+// Amounts are whole parts. Every checked food stays in the mix with at least
+// one part; uncheck a food to remove it.
+const MIN_MANUAL_AMOUNT = 1;
+const roundAmount = n => Math.max(MIN_MANUAL_AMOUNT, Math.round(n));
+
+// Whole-part amounts, from saved data that may have older fractional amounts.
+function wholeAmounts(amounts) {
+  if (!amounts) return amounts;
+  return Object.fromEntries(
+    Object.entries(amounts)
+      .filter(([, v]) => typeof v === 'number' && Number.isFinite(v))
+      .map(([name, v]) => [name, roundAmount(v)])
+  );
+}
 
 // Ideal nutritional percentages
 const IDEAL = { protein: 14, fat: 3.75, fiber: 4.25 };
@@ -45,7 +58,6 @@ function migrateNames(record, combine) {
 }
 
 const migrateName = name => RENAMED_FOODS[name] ?? name;
-const roundAmountTo = n => Math.round(n * 10) / 10;
 
 function loadSaved() {
   try {
@@ -58,7 +70,7 @@ function loadSaved() {
         ...saved,
         // Ticked if any of the old foods was; amounts add up.
         enabledFoods: migrateNames(saved.enabledFoods, (a, b) => a || b),
-        manualAmounts: migrateNames(saved.manualAmounts, (a, b) => a + b),
+        manualAmounts: wholeAmounts(migrateNames(saved.manualAmounts, (a, b) => a + b)),
       },
     };
   } catch {
@@ -101,7 +113,7 @@ function loadInitialState() {
 
   const manualAmounts = {};
   Object.entries(migrateNames(recipe.amounts, (a, b) => a + b)).forEach(([name, value]) => {
-    if (enabledFoods[name]) manualAmounts[name] = Math.max(MIN_MANUAL_AMOUNT, roundAmountTo(value));
+    if (enabledFoods[name]) manualAmounts[name] = roundAmount(value);
   });
 
   const batchOk = recipe.batch && UNITS[recipe.batch.unit];
@@ -113,6 +125,7 @@ function loadInitialState() {
       manualAmounts,
       batchSize: batchOk ? recipe.batch.size : saved?.batchSize,
       batchUnit: batchOk ? recipe.batch.unit : saved?.batchUnit,
+      maxParts: validMaxParts(recipe.maxParts) ?? DEFAULT_MAX_PARTS,
     },
     sharedFrom: { previous: raw },
   };
@@ -162,15 +175,21 @@ function FoodSource({ food }) {
 }
 
 // Live summary that stays at the top of the screen while there is a mix.
-function StatusBar({ result, targets, assessment }) {
+function StatusBar({ result, targets, assessment, varietyIssues }) {
   // Messages start open on wide screens and folded away on phones.
   const [open, setOpen] = useState(() =>
     typeof window === 'undefined' || !window.matchMedia
       ? true
       : window.matchMedia('(min-width: 700px)').matches
   );
-  const issues = NUTRIENT_KEYS.filter(key => assessment[key].level !== 'ok');
-  const worst = issues.some(key => assessment[key].level === 'error') ? 'error' : issues.length ? 'warning' : 'ok';
+  // Nutrient problems first, then variety.
+  const issues = [
+    ...NUTRIENT_KEYS.filter(key => assessment[key].level !== 'ok').map(key => ({ key, ...assessment[key] })),
+    ...varietyIssues,
+  ];
+  const worst = issues.some(i => i.level === 'error') ? 'error' : issues.length ? 'warning' : 'ok';
+  const ingredientCount = Object.values(result.foods).filter(p => p > 0).length;
+  const varietyLevel = varietyIssues.length ? 'warning' : 'ok';
 
   return (
     <div className={`status-bar status-${worst}`} role="status" aria-live="polite">
@@ -188,6 +207,12 @@ function StatusBar({ result, targets, assessment }) {
               </li>
             );
           })}
+          <li className={`chip chip-${varietyLevel}`}>
+            <span className="chip-icon" aria-hidden="true">{LEVEL_ICONS[varietyLevel]}</span>
+            <span className="chip-value">{ingredientCount}</span>
+            <span className="chip-label">ingredient{ingredientCount === 1 ? '' : 's'}</span>
+            <span className="visually-hidden">, {varietyLevel === 'ok' ? 'good variety' : 'low variety'}</span>
+          </li>
         </ul>
         <div className="status-actions">
           {issues.length > 0 ? (
@@ -202,12 +227,12 @@ function StatusBar({ result, targets, assessment }) {
       </div>
       {open && issues.length > 0 && (
         <ul className="status-messages">
-          {issues.map(key => (
-            <li key={key} className={`message message-${assessment[key].level}`}>
-              <span aria-hidden="true" className="message-icon">{LEVEL_ICONS[assessment[key].level]}</span>
+          {issues.map(issue => (
+            <li key={issue.key} className={`message message-${issue.level}`}>
+              <span aria-hidden="true" className="message-icon">{LEVEL_ICONS[issue.level]}</span>
               <span>
-                {assessment[key].message}
-                {assessment[key].detail && <span className="message-detail">{assessment[key].detail}</span>}
+                {issue.message}
+                {issue.detail && <span className="message-detail">{issue.detail}</span>}
               </span>
             </li>
           ))}
@@ -352,6 +377,7 @@ function App() {
   const [manualAmounts, setManualAmounts] = useState(initial?.manualAmounts ?? {});
   const [batchSize, setBatchSize] = useState(initial?.batchSize ?? 1);
   const [batchUnit, setBatchUnit] = useState(UNITS[initial?.batchUnit] ? initial.batchUnit : 'kg');
+  const [maxParts, setMaxParts] = useState(validMaxParts(initial?.maxParts) ?? DEFAULT_MAX_PARTS);
   const allFoods = [...foods, ...customFoods];
   const isCustom = name => customFoods.some(f => f.name === name);
 
@@ -377,7 +403,7 @@ function App() {
       const foodsList = allFoods.filter((food) => enabledFoods[food.name]);
       let calculated;
       try {
-        calculated = await calculateIdealMix(targets, foodsList, MAX_PARTS);
+        calculated = await calculateIdealMix(targets, foodsList, maxParts);
       } catch (err) {
         // Keep showing the last mix rather than crashing.
         console.error('Could not calculate the mix', err);
@@ -400,7 +426,7 @@ function App() {
     fetchResult();
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [protein, fat, fiber, enabledFoods, customFoods, manualAmounts]);
+  }, [protein, fat, fiber, enabledFoods, customFoods, manualAmounts, maxParts]);
 
   // Make sure every custom food has an enabled/disabled entry
   useEffect(() => {
@@ -429,7 +455,7 @@ function App() {
 
   const setAmount = (name, value) => {
     let val = Number(value);
-    if (!Number.isFinite(val) || val < MIN_MANUAL_AMOUNT) val = MIN_MANUAL_AMOUNT;
+    if (!Number.isFinite(val)) val = MIN_MANUAL_AMOUNT;
     setManualAmounts(prev => ({ ...prev, [name]: roundAmount(val) }));
   };
 
@@ -441,6 +467,7 @@ function App() {
       : { level: 'ok', message: '' };
     return acc;
   }, {});
+  const varietyIssues = hasMix ? assessVariety(result.foods) : [];
 
   // Persist to localStorage on any relevant state change (not while viewing
   // someone else's shared mix).
@@ -456,10 +483,11 @@ function App() {
         enabledFoods,
         manualAmounts,
         batchSize,
-        batchUnit
+        batchUnit,
+        maxParts
       })
     );
-  }, [viewingShared, protein, fat, fiber, customFoods, enabledFoods, manualAmounts, batchSize, batchUnit]);
+  }, [viewingShared, protein, fat, fiber, customFoods, enabledFoods, manualAmounts, batchSize, batchUnit, maxParts]);
 
   // Set document title
   useEffect(() => {
@@ -506,6 +534,7 @@ function App() {
       amounts: Object.fromEntries(Object.entries(manualAmounts).filter(([name]) => enabled(name))),
       batchSize,
       batchUnit,
+      maxParts,
     });
     const url = shareUrl(code);
     if (navigator.share) {
@@ -586,6 +615,7 @@ function App() {
       return acc;
     }, {}));
     setManualAmounts({});
+    setMaxParts(DEFAULT_MAX_PARTS);
     localStorage.removeItem(STORAGE_KEY);
   };
 
@@ -613,7 +643,7 @@ function App() {
               </div>
             </div>
           )}
-          {hasMix && targetsValid && <StatusBar result={result} targets={targets} assessment={assessment} />}
+          {hasMix && targetsValid && <StatusBar result={result} targets={targets} assessment={assessment} varietyIssues={varietyIssues} />}
         </div>
       )}
 
@@ -812,14 +842,14 @@ function App() {
                         <button
                           type="button"
                           aria-label={`Less ${food}`}
-                          onClick={() => setAmount(food, value - STEPPER_STEP)}
+                          onClick={() => setAmount(food, value - 1)}
                           disabled={value <= MIN_MANUAL_AMOUNT}
                         >−</button>
                         <input
                           type="number"
-                          inputMode="decimal"
+                          inputMode="numeric"
                           min={MIN_MANUAL_AMOUNT}
-                          step={0.1}
+                          step={1}
                           value={roundAmount(value)}
                           onChange={e => {
                             // Accept valid amounts as they're typed; anything below the
@@ -836,7 +866,7 @@ function App() {
                           }}
                           aria-label={`Amount for ${food}`}
                         />
-                        <button type="button" aria-label={`More ${food}`} onClick={() => setAmount(food, value + STEPPER_STEP)}>+</button>
+                        <button type="button" aria-label={`More ${food}`} onClick={() => setAmount(food, value + 1)}>+</button>
                         <span className="stepper-unit">part{value !== 1 && 's'}</span>
                       </span>
                     </li>
@@ -844,6 +874,28 @@ function App() {
                 })}
               </ul>
               </fieldset>
+
+              <div className="max-parts">
+                <label htmlFor="max-parts">Maximum parts per ingredient</label>
+                <select
+                  id="max-parts"
+                  value={maxParts}
+                  disabled={viewingShared}
+                  onChange={e => {
+                    setMaxParts(Number(e.target.value));
+                    clearManualAmounts();
+                  }}
+                >
+                  {MAX_PARTS_OPTIONS.map(n => (
+                    <option key={n} value={n}>{n}{n === DEFAULT_MAX_PARTS ? ' (suggested)' : ''}</option>
+                  ))}
+                </select>
+                <p className="fine-print">
+                  A higher number gives a more precise mix, but lets a few ingredients make up most of it and can be harder to measure out.
+                  A lower number keeps more variety. We suggest leaving this at {DEFAULT_MAX_PARTS}.
+                  Changing it resets any amounts you've adjusted.
+                </p>
+              </div>
 
               <h3>Nutrition</h3>
               <div className="compare" role="table" aria-label="Nutrition comparison">

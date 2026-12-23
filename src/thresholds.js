@@ -81,3 +81,44 @@ export function assessNutrient(key, value, target) {
   }
   return { level: 'ok', message: '' };
 }
+
+// Variety checks. A seed mix should have a good spread of ingredients, so warn
+// when one food is more than half the mix or there are only a few foods.
+export const VARIETY_RULES = {
+  maxShare: 0.5,       // warn when one food is more than this share of the mix
+  minIngredients: 5,   // warn when the mix has fewer ingredients than this
+};
+
+const VARIETY_HINT = 'Different seeds provide different vitamins, minerals and amino acids, so a varied mix covers more of what pigeons need. Try adding more ingredients.';
+
+// amounts: { food name: parts }. Returns a list of
+// { key, level: 'warning', message, detail }; empty when the mix is varied enough.
+export function assessVariety(amounts) {
+  const entries = Object.entries(amounts).filter(([, parts]) => parts > 0);
+  const total = entries.reduce((sum, [, parts]) => sum + parts, 0);
+  if (total <= 0) return [];
+  const issues = [];
+
+  if (entries.length < VARIETY_RULES.minIngredients) {
+    issues.push({
+      key: 'variety-count',
+      level: 'warning',
+      message: `Your mix has only ${entries.length} ingredient${entries.length === 1 ? '' : 's'}.`,
+      detail: VARIETY_HINT,
+    });
+  }
+
+  entries.forEach(([name, parts]) => {
+    const share = parts / total;
+    if (share > VARIETY_RULES.maxShare + 1e-9) {
+      issues.push({
+        key: `variety-share-${name}`,
+        level: 'warning',
+        message: `${name} is more than half of the mix (${Math.round(share * 100)}%).`,
+        detail: VARIETY_HINT,
+      });
+    }
+  });
+
+  return issues;
+}

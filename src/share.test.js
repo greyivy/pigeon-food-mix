@@ -7,6 +7,7 @@ const recipe = {
   amounts: { Wheat: 3.5 },
   batchSize: 2,
   batchUnit: 'kg',
+  maxParts: 10,
 };
 
 test('round-trips a recipe, including non-ASCII names', () => {
@@ -18,6 +19,7 @@ test('round-trips a recipe, including non-ASCII names', () => {
     customFoods: recipe.customFoods,
     amounts: recipe.amounts,
     batch: { size: 2, unit: 'kg' },
+    maxParts: 10,
   });
 });
 

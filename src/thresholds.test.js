@@ -1,4 +1,4 @@
-import { assessNutrient, targetOutsideRange } from './thresholds';
+import { assessNutrient, assessVariety, targetOutsideRange } from './thresholds';
 
 test('a result close to the target is ok', () => {
   expect(assessNutrient('protein', 14.5, 14).level).toBe('ok');
@@ -44,4 +44,26 @@ test('each warning explains why it matters for that nutrient and direction', () 
   expect(assessNutrient('fiber', 0.5, 4.25).detail).toMatch(/very low fiber/);
   expect(assessNutrient('protein', 18, 14).message).toMatch(/above your target/);
   expect(assessNutrient('protein', 14, 14).detail).toBeUndefined();
+});
+
+test('a varied mix has no variety warnings', () => {
+  expect(assessVariety({ A: 2, B: 2, C: 1, D: 1, E: 1 })).toEqual([]);
+  expect(assessVariety({ A: 5, B: 2, C: 1, D: 1, E: 1 })).toEqual([]); // exactly half is fine
+});
+
+test('warns when there are 4 or fewer ingredients', () => {
+  const [issue] = assessVariety({ A: 1, B: 1, C: 1, D: 1 });
+  expect(issue.message).toBe('Your mix has only 4 ingredients.');
+  expect(issue.detail).toMatch(/adding more ingredients/);
+  expect(assessVariety({ A: 1 })[0].message).toBe('Your mix has only 1 ingredient.');
+});
+
+test('warns when one ingredient is more than half the mix', () => {
+  const issues = assessVariety({ Wheat: 8, B: 1, C: 1, D: 1, E: 1 });
+  expect(issues).toHaveLength(1);
+  expect(issues[0].message).toBe('Wheat is more than half of the mix (67%).');
+});
+
+test('ignores empty mixes', () => {
+  expect(assessVariety({})).toEqual([]);
 });

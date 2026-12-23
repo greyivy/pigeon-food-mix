@@ -13,13 +13,12 @@ const NUTRIENTS = [PROTEIN, FAT, FIBER];
 // breaks ties between mixes with the same worst nutrient.
 const TIE_BREAK_WEIGHT = 0.1;
 
-// Suggested amounts are in half parts, every food gets at least MIN_PARTS
+// Suggested amounts are whole parts: every food gets at least MIN_PARTS
 // (variety), and no food gets more than maxParts.
-const PART_STEP = 0.5;
 const MIN_PARTS = 1;
 
-// Accept a simpler recipe (whole parts, fewer parts in total) if its score is
-// at most this much worse than the best one found.
+// Accept a simpler recipe (fewer parts in total) if its score is at most this
+// much worse than the best one found.
 const SIMPLICITY_TOLERANCE = 0.02;
 
 // Load the solver once and reuse it.
@@ -49,10 +48,9 @@ function gcd(a, b) {
   return b === 0 ? a : gcd(b, a % b);
 }
 
-const roundToStep = n => Math.round(n / PART_STEP) * PART_STEP;
 const clampParts = (n, maxParts) => Math.min(maxParts, Math.max(MIN_PARTS, n));
 
-// Improve a recipe by nudging one food at a time by half a part, keeping any
+// Improve a recipe by nudging one food at a time by one part, keeping any
 // change that makes the mix better, until no single nudge helps.
 function refine(parts, foods, ideal, maxParts) {
   let current = parts.slice();
@@ -62,7 +60,7 @@ function refine(parts, foods, ideal, maxParts) {
     improved = false;
     let best = null;
     for (let i = 0; i < current.length; i++) {
-      for (const delta of [-PART_STEP, PART_STEP]) {
+      for (const delta of [-1, 1]) {
         const next = clampParts(current[i] + delta, maxParts);
         if (next === current[i]) continue;
         const candidate = current.slice();
@@ -80,31 +78,25 @@ function refine(parts, foods, ideal, maxParts) {
   return { parts: current, score: currentScore };
 }
 
-// Simpler recipes first: whole parts before half parts, then fewer parts in total.
-function simplicity(parts) {
-  const halves = parts.filter(p => !Number.isInteger(p)).length;
-  return halves * 1000 + parts.reduce((a, b) => a + b, 0);
-}
+// Simpler recipes first: fewer parts in total.
+const totalParts = parts => parts.reduce((a, b) => a + b, 0);
 
-// Turn exact proportions into a recipe in half parts. Tries every scale (the
+// Turn exact proportions into a recipe in whole parts. Tries every scale (the
 // largest food at 1 to maxParts parts), rounds, refines each, and keeps the
 // simplest recipe that is within SIMPLICITY_TOLERANCE of the best.
 function toParts(proportions, foods, ideal, maxParts) {
   const largest = Math.max(...proportions);
   const candidates = [];
-  for (let k = MIN_PARTS; k <= maxParts; k += PART_STEP) {
-    const start = proportions.map(p => clampParts(roundToStep((p / largest) * k), maxParts));
+  for (let k = MIN_PARTS; k <= maxParts; k++) {
+    const start = proportions.map(p => clampParts(Math.round((p / largest) * k), maxParts));
     candidates.push(refine(start, foods, ideal, maxParts));
   }
   const best = Math.min(...candidates.map(c => c.score));
   const { parts } = candidates
     .filter(c => c.score <= best + SIMPLICITY_TOLERANCE)
-    .sort((a, b) => simplicity(a.parts) - simplicity(b.parts))[0];
-  if (parts.every(Number.isInteger)) {
-    const divisor = parts.reduce((a, b) => gcd(a, b), 0) || 1;
-    return parts.map(p => p / divisor);
-  }
-  return parts;
+    .sort((a, b) => totalParts(a.parts) - totalParts(b.parts))[0];
+  const divisor = parts.reduce((a, b) => gcd(a, b), 0) || 1;
+  return parts.map(p => p / divisor);
 }
 
 export async function calculateIdealMix(ideal, foods, maxParts) {

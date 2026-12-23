@@ -940,6 +940,23 @@ input[type='checkbox'] {
   font-weight: 700;
 }
 
+.max-parts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-top: 12px;
+}
+
+.max-parts label {
+  font-weight: 600;
+}
+
+.max-parts .fine-print {
+  flex-basis: 100%;
+  margin: 0;
+}
+
 /* ---------- Step 4: shopping list ---------- */
 
 .batch-controls {
