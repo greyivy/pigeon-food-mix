@@ -3,6 +3,7 @@ import App from './App';
 import foods from './foods';
 import { calculateIdealMix, mixNutrition, mixScore } from './calculate';
 import { assessNutrient } from './thresholds';
+import { decodeShare, encodeShare } from './share';
 
 const byName = (...names) => names.map(n => foods.find(f => f.name === n));
 
@@ -163,7 +164,7 @@ test('amounts are kept to one decimal place', async () => {
 
 test('prefers a mix with no warnings over one that is closer in total but misses fat', async () => {
   // The old solver suggested 1:4:7:1:8 here, which is 0.85 points over on fat (a warning).
-  const selected = byName('Golden Proso Millet', 'Lentils', 'Quinoa', 'Safflower', 'Wheat');
+  const selected = byName('Proso Millet (common, broomcorn millet)', 'Lentils', 'Quinoa', 'Safflower', 'Wheat');
   const target = { protein: 14, fat: 3.75, fiber: 4.25 };
   const result = await calculateIdealMix(target, selected, 8);
   ['protein', 'fat', 'fiber'].forEach(key => {
@@ -171,4 +172,104 @@ test('prefers a mix with no warnings over one that is closer in total but misses
   });
   expect(mixScore(result.nutrition, target))
     .toBeLessThan(mixScore(mixNutrition(selected, [1, 4, 7, 1, 8]), target));
+});
+
+test('merges the old proso millet entries into one', async () => {
+  saveState({
+    enabledFoods: { 'Golden Proso Millet': true, 'White Proso Millet': false, Wheat: true },
+    manualAmounts: { 'Golden Proso Millet': 1, 'White Proso Millet': 2, Wheat: 3 },
+  });
+  render(<App />);
+  expect(await screen.findByLabelText('Amount for Proso Millet (common, broomcorn millet)')).toHaveValue(3);
+  const saved = JSON.parse(localStorage.getItem('pigeon-food-app-state-v1'));
+  expect(saved.enabledFoods).toEqual({ 'Proso Millet (common, broomcorn millet)': true, Wheat: true });
+});
+
+describe('shared links', () => {
+  const openLink = recipe => {
+    window.history.replaceState(null, '', `/?mix=${encodeShare(recipe)}`);
+  };
+  afterEach(() => window.history.replaceState(null, '', '/'));
+
+  const sharedRecipe = {
+    targets: { protein: 15, fat: 4, fiber: 5 },
+    builtInNames: ['Wheat', 'Golden Proso Millet'], // old name, should be migrated
+    customFoods: [{ name: 'Friend seed', protein: 12, fat: 4, fiber: 5 }],
+    amounts: { Wheat: 2.5 },
+    batchSize: 500,
+    batchUnit: 'g',
+  };
+
+  test('opens a shared mix read-only, without touching the saved mix', async () => {
+    saveState({ customFoods: [{ name: 'My seed', protein: 10, fat: 3, fiber: 4 }], enabledFoods: { Corn: true } });
+    const before = localStorage.getItem('pigeon-food-app-state-v1');
+    openLink(sharedRecipe);
+    render(<App />);
+    expect(await screen.findByText(/you're viewing a shared mix/i)).toBeInTheDocument();
+    expect(screen.getByLabelText('Target Protein (%)')).toHaveValue(15);
+    expect(screen.getByLabelText('Target Protein (%)')).toBeDisabled();
+    expect(await screen.findByLabelText('Amount for Wheat')).toHaveValue(2.5);
+    expect(screen.getByLabelText('Amount for Wheat')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'More Wheat' })).toBeDisabled();
+    expect(screen.getByLabelText('Amount for Proso Millet (common, broomcorn millet)')).toBeInTheDocument();
+    expect(screen.getByLabelText('Amount for Friend seed')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Amount for Corn')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('I want to make')).toHaveValue(500);
+    expect(screen.getByLabelText('I want to make')).toBeDisabled();
+    expect(screen.queryByLabelText('New food name')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /start over/i })).not.toBeInTheDocument();
+    // Nothing saved, and the link stays in the address bar while viewing.
+    expect(localStorage.getItem('pigeon-food-app-state-v1')).toBe(before);
+    expect(window.location.search).toMatch(/mix=/);
+    expect(screen.getByRole('button', { name: /back to my saved mix/i })).toBeInTheDocument();
+  });
+
+  test('customizing makes the shared mix editable and saves it, keeping own custom foods', async () => {
+    saveState({ customFoods: [{ name: 'My seed', protein: 10, fat: 3, fiber: 4 }], enabledFoods: { Corn: true } });
+    openLink(sharedRecipe);
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: /customize this mix/i }));
+    expect(screen.queryByText(/you're viewing a shared mix/i)).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Target Protein (%)')).toBeEnabled();
+    expect(screen.getByText('My seed')).toBeInTheDocument();
+    expect(window.location.search).toBe('');
+    const saved = JSON.parse(localStorage.getItem('pigeon-food-app-state-v1'));
+    expect(saved.protein).toBe(15);
+    expect(saved.enabledFoods).toMatchObject({ Wheat: true, 'Friend seed': true, 'My seed': false, Corn: false });
+  });
+
+  test('with no saved mix there is only the customize option', async () => {
+    openLink(sharedRecipe);
+    render(<App />);
+    expect(await screen.findByRole('button', { name: /customize this mix/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /back to my saved mix/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/replaces your saved mix/i)).not.toBeInTheDocument();
+  });
+
+  test('shows a notice and keeps the saved mix when the link is broken', async () => {
+    saveState({ enabledFoods: { Wheat: true } });
+    window.history.replaceState(null, '', '/?mix=garbage');
+    render(<App />);
+    expect(await screen.findByText(/couldn't be read/i)).toBeInTheDocument();
+    expect(await screen.findByLabelText('Amount for Wheat')).toBeInTheDocument();
+  });
+
+  test('the share button copies a link that reproduces the mix', async () => {
+    saveState({
+      enabledFoods: { Wheat: true, Corn: true, 'Secret seed': false },
+      manualAmounts: { Wheat: 3 },
+      customFoods: [{ name: 'Secret seed', protein: 10, fat: 3, fiber: 4 }],
+    });
+    const writeText = jest.fn().mockResolvedValue();
+    Object.assign(navigator, { clipboard: { writeText } });
+    render(<App />);
+    await screen.findByLabelText('Amount for Wheat');
+    fireEvent.click(screen.getByRole('button', { name: /share this mix/i }));
+    expect(await screen.findByRole('button', { name: /link copied/i })).toBeInTheDocument();
+    const url = new URL(writeText.mock.calls[0][0]);
+    const decoded = decodeShare(url.searchParams.get('mix'));
+    expect(decoded.builtInNames.sort()).toEqual(['Corn', 'Wheat']);
+    expect(decoded.amounts).toEqual({ Wheat: 3 });
+    expect(decoded.customFoods).toEqual([]); // unticked custom foods stay private
+  });
 });

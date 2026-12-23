@@ -24,7 +24,6 @@ function feedipedia(name, node, table, { dm, cp, ee, cf }, note) {
 
 const PEA = [264, 'Pea seeds', { dm: 86.5, cp: 23.9, ee: 1.2, cf: 6.0 }];
 const MAIZE = [556, 'Maize grain, Europe', { dm: 86.3, cp: 9.4, ee: 4.3, cf: 2.5 }];
-const PROSO = [722, 'Proso millet (Panicum miliaceum), grain', { dm: 90.6, cp: 14.2, ee: 5.6, cf: 7.4 }];
 
 const foods = [
   feedipedia('Austrian Peas', ...PEA, 'General field pea values; no Austrian pea data.'),
@@ -38,8 +37,8 @@ const foods = [
   feedipedia('Canola', 15617, 'Rapeseeds, low erucic, low glucosinolates', { dm: 92.3, cp: 20.9, ee: 46.0, cf: 10.1 }),
   feedipedia('Corn', ...MAIZE),
   feedipedia('Flaxseed', 36, 'Linseeds', { dm: 91.5, cp: 23.7, ee: 37.2, cf: 10.4 }),
-  feedipedia('Golden Foxtail Millet', 725, 'Foxtail millet (Setaria italica), grain', { dm: 90.2, cp: 11.9, ee: 4.9, cf: 8.9 }),
-  feedipedia('Golden Proso Millet', ...PROSO),
+  feedipedia('Golden Foxtail Millet (Italian, German millet)', 725, 'Foxtail millet (Setaria italica), grain', { dm: 90.2, cp: 11.9, ee: 4.9, cf: 8.9 }),
+  feedipedia('Proso Millet (common, broomcorn millet)', 722, 'Proso millet (Panicum miliaceum), grain', { dm: 90.6, cp: 14.2, ee: 5.6, cf: 7.4 }, 'The common red, white and golden bird seed millet: small, glossy, oval seeds. All colors have the same values.'),
   feedipedia('Green Peas', ...PEA, 'Dried peas. General field pea values.'),
   feedipedia('Lentils', 284, 'Lentil seeds', { dm: 88.3, cp: 26.9, ee: 1.6, cf: 4.9 }),
   feedipedia('Maple Peas', ...PEA, 'General field pea values; no maple pea data.'),
@@ -56,7 +55,6 @@ const foods = [
   feedipedia('Toasted soy beans', 42, 'Soybeans, toasted', { dm: 88.6, cp: 39.5, ee: 22.1, cf: 6.5 }),
   feedipedia('Vetch', 12014, 'Common vetch (Vicia sativa), seeds', { dm: 87.9, cp: 28.4, ee: 1.5, cf: 4.7 }),
   feedipedia('Wheat', 223, 'Wheat grain', { dm: 87.0, cp: 12.6, ee: 1.7, cf: 2.6 }),
-  feedipedia('White Proso Millet', ...PROSO),
   feedipedia('White Rice', 748, 'Rice grain, polished', { dm: 89.2, cp: 10.4, ee: 0.5, cf: 0.4 }),
   feedipedia('Quinoa', 229, 'Quinoa (Chenopodium quinoa), grain', { dm: 88.2, cp: 13.6, ee: 7.0, cf: 3.0 }),
   feedipedia('Chickpeas', 319, 'Chickpea seeds, kabuli type', { dm: 89.0, cp: 22.3, ee: 6.4, cf: 3.9 }, 'Light (kabuli) chickpeas. Dark (desi) chickpeas have more fiber.'),

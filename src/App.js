@@ -3,6 +3,7 @@ import './App.css';
 import foods from './foods.js';
 import { calculateIdealMix, mixNutrition } from './calculate.js';
 import { NUTRIENT_RULES, assessNutrient, targetOutsideRange } from './thresholds.js';
+import { SHARE_PARAM, decodeShare, encodeShare, shareUrl, urlWithoutShare } from './share.js';
 
 const PIGEON_GUIDE = 'https://www.pigeon.guide';
 const MAX_PARTS = 8;
@@ -17,18 +18,104 @@ const IDEAL = { protein: 14, fat: 3.75, fiber: 4.25 };
 const STORAGE_KEY = 'pigeon-food-app-state-v1';
 
 // Foods that were renamed, so selections saved under the old name carry over.
-const RENAMED_FOODS = { Peanuts: 'Peanuts (unsalted)' };
+// Several old names can map to one food; their saved values are combined.
+const PROSO = 'Proso Millet (common, broomcorn millet)';
+const RENAMED_FOODS = {
+  Peanuts: 'Peanuts (unsalted)',
+  'Golden Foxtail Millet': 'Golden Foxtail Millet (Italian, German millet)',
+  'Golden Millet': PROSO,
+  'Golden Proso Millet': PROSO,
+  'White Proso Millet': PROSO,
+  'Golden Proso Millet (common, broomcorn millet)': PROSO,
+  'White Proso Millet (common, broomcorn millet)': PROSO,
+  'Red Millet (finger millet, ragi)': PROSO,
+};
 
-function migrateNames(record) {
+// combine(a, b) merges the values of two old names that became one food.
+function migrateNames(record, combine) {
   if (!record) return record;
   const updated = { ...record };
   Object.entries(RENAMED_FOODS).forEach(([oldName, newName]) => {
     if (oldName in updated) {
-      if (!(newName in updated)) updated[newName] = updated[oldName];
+      updated[newName] = newName in updated ? combine(updated[newName], updated[oldName]) : updated[oldName];
       delete updated[oldName];
     }
   });
   return updated;
+}
+
+const migrateName = name => RENAMED_FOODS[name] ?? name;
+const roundAmountTo = n => Math.round(n * 10) / 10;
+
+function loadSaved() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    const saved = JSON.parse(raw);
+    if (!saved) return { raw: null, saved: null };
+    return {
+      raw,
+      saved: {
+        ...saved,
+        // Ticked if any of the old foods was; amounts add up.
+        enabledFoods: migrateNames(saved.enabledFoods, (a, b) => a || b),
+        manualAmounts: migrateNames(saved.manualAmounts, (a, b) => a + b),
+      },
+    };
+  } catch {
+    return { raw: null, saved: null };
+  }
+}
+
+function readShareCode() {
+  try {
+    return new URLSearchParams(window.location.search).get(SHARE_PARAM);
+  } catch {
+    return null;
+  }
+}
+
+// Work out the starting state: a shared link in the URL wins over the
+// browser's saved mix. The viewer's own custom foods are kept (unticked), so
+// opening someone's link never deletes them.
+function loadInitialState() {
+  const { raw, saved } = loadSaved();
+  const code = readShareCode();
+  if (!code) return { initial: saved };
+
+  const recipe = decodeShare(code);
+  if (!recipe) return { initial: saved, shareError: true };
+
+  const builtInNames = new Set(foods.map(f => f.name));
+  const lower = name => name.toLowerCase();
+  const sharedCustoms = recipe.customFoods.filter(f => !builtInNames.has(f.name));
+  const sharedCustomNames = new Set(sharedCustoms.map(f => lower(f.name)));
+  const ownCustoms = (saved?.customFoods ?? []).filter(f => !sharedCustomNames.has(lower(f.name)));
+
+  const enabledFoods = {};
+  foods.forEach(f => { enabledFoods[f.name] = false; });
+  ownCustoms.forEach(f => { enabledFoods[f.name] = false; });
+  recipe.builtInNames.map(migrateName).forEach(name => {
+    if (builtInNames.has(name)) enabledFoods[name] = true;
+  });
+  sharedCustoms.forEach(f => { enabledFoods[f.name] = true; });
+
+  const manualAmounts = {};
+  Object.entries(migrateNames(recipe.amounts, (a, b) => a + b)).forEach(([name, value]) => {
+    if (enabledFoods[name]) manualAmounts[name] = Math.max(MIN_MANUAL_AMOUNT, roundAmountTo(value));
+  });
+
+  const batchOk = recipe.batch && UNITS[recipe.batch.unit];
+  return {
+    initial: {
+      ...recipe.targets,
+      customFoods: [...ownCustoms, ...sharedCustoms],
+      enabledFoods,
+      manualAmounts,
+      batchSize: batchOk ? recipe.batch.size : saved?.batchSize,
+      batchUnit: batchOk ? recipe.batch.unit : saved?.batchUnit,
+    },
+    sharedFrom: { previous: raw },
+  };
 }
 
 const NUTRIENT_KEYS = ['protein', 'fat', 'fiber'];
@@ -139,7 +226,7 @@ const UNITS = {
   lb: { label: 'pounds (lb)', round: n => Math.round(n * 100) / 100 },
 };
 
-function ShoppingList({ mix, totalParts, size, unit, onSizeChange, onUnitChange }) {
+function ShoppingList({ mix, totalParts, size, unit, onSizeChange, onUnitChange, disabled }) {
   const [copied, setCopied] = useState(false);
   const batch = parseFloat(size);
   const valid = Number.isFinite(batch) && batch > 0;
@@ -175,8 +262,9 @@ function ShoppingList({ mix, totalParts, size, unit, onSizeChange, onUnitChange 
           step="any"
           value={size}
           onChange={e => onSizeChange(e.target.value)}
+          disabled={disabled}
         />
-        <select aria-label="Unit" value={unit} onChange={e => onUnitChange(e.target.value)}>
+        <select aria-label="Unit" value={unit} onChange={e => onUnitChange(e.target.value)} disabled={disabled}>
           {Object.entries(UNITS).map(([key, u]) => <option key={key} value={key}>{u.label}</option>)}
         </select>
       </div>
@@ -204,7 +292,7 @@ function ShoppingList({ mix, totalParts, size, unit, onSizeChange, onUnitChange 
   );
 }
 
-function TargetField({ nutrient, value, target, onChange }) {
+function TargetField({ nutrient, value, target, onChange, disabled }) {
   const rule = NUTRIENT_RULES[nutrient];
   const [low, high] = rule.typical;
   const outside = Number.isFinite(target) ? targetOutsideRange(nutrient, target) : null;
@@ -222,6 +310,7 @@ function TargetField({ nutrient, value, target, onChange }) {
           max={100}
           value={value}
           onChange={onChange}
+          disabled={disabled}
           aria-label={`Target ${rule.label} (%)`}
         />
         <span className="target-suffix">%</span>
@@ -239,20 +328,12 @@ function TargetField({ nutrient, value, target, onChange }) {
 
 function App() {
   // Load from localStorage if available
-  const getInitialState = () => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-      if (!saved) return null;
-      return {
-        ...saved,
-        enabledFoods: migrateNames(saved.enabledFoods),
-        manualAmounts: migrateNames(saved.manualAmounts),
-      };
-    } catch {
-      return null;
-    }
-  };
-  const initial = getInitialState();
+  const [boot] = useState(loadInitialState);
+  const { initial } = boot;
+  const [shareError, setShareError] = useState(!!boot.shareError);
+  // A shared link opens read-only. Nothing is saved until the viewer chooses
+  // to customize it.
+  const [viewingShared, setViewingShared] = useState(!!boot.sharedFrom);
 
   const [protein, setProtein] = useState(initial?.protein ?? IDEAL.protein);
   const [fat, setFat] = useState(initial?.fat ?? IDEAL.fat);
@@ -265,7 +346,7 @@ function App() {
     return acc;
   });
   const [search, setSearch] = useState('');
-  const [selectedOnly, setSelectedOnly] = useState(false);
+  const [selectedOnly, setSelectedOnly] = useState(!!boot.sharedFrom);
   const [addRow, setAddRow] = useState({ name: '', protein: '', fat: '', fiber: '' });
   const [addRowError, setAddRowError] = useState('');
   const [manualAmounts, setManualAmounts] = useState(initial?.manualAmounts ?? {});
@@ -294,7 +375,14 @@ function App() {
     let cancelled = false;
     async function fetchResult() {
       const foodsList = allFoods.filter((food) => enabledFoods[food.name]);
-      const calculated = await calculateIdealMix(targets, foodsList, MAX_PARTS);
+      let calculated;
+      try {
+        calculated = await calculateIdealMix(targets, foodsList, MAX_PARTS);
+      } catch (err) {
+        // Keep showing the last mix rather than crashing.
+        console.error('Could not calculate the mix', err);
+        return;
+      }
       if (cancelled) return;
       if (Object.keys(manualAmounts).length === 0) {
         setResult(calculated);
@@ -354,8 +442,10 @@ function App() {
     return acc;
   }, {});
 
-  // Persist to localStorage on any relevant state change
+  // Persist to localStorage on any relevant state change (not while viewing
+  // someone else's shared mix).
   useEffect(() => {
+    if (viewingShared) return;
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
@@ -369,12 +459,71 @@ function App() {
         batchUnit
       })
     );
-  }, [protein, fat, fiber, customFoods, enabledFoods, manualAmounts, batchSize, batchUnit]);
+  }, [viewingShared, protein, fat, fiber, customFoods, enabledFoods, manualAmounts, batchSize, batchUnit]);
 
   // Set document title
   useEffect(() => {
     document.title = 'Pigeon Food Mix Calculator';
   }, []);
+
+  // A broken share link: drop it from the address bar so a reload shows the saved mix.
+  useEffect(() => {
+    if (!boot.shareError) return;
+    try {
+      window.history.replaceState(null, '', urlWithoutShare());
+    } catch {
+      // Not important if this fails.
+    }
+  }, [boot.shareError]);
+
+  const hasSavedMix = !!boot.sharedFrom?.previous;
+
+  // Make the shared mix the viewer's own. It is saved from now on (replacing
+  // any saved mix), and the link is removed from the address bar.
+  const customizeSharedMix = () => {
+    setViewingShared(false);
+    setSelectedOnly(false);
+    try {
+      window.history.replaceState(null, '', urlWithoutShare());
+    } catch {
+      // Not important if this fails.
+    }
+  };
+
+  // Leave the shared mix untouched and reload the viewer's saved one.
+  const backToSavedMix = () => {
+    window.location.replace(urlWithoutShare());
+  };
+
+  const [shareState, setShareState] = useState({ status: 'idle', url: '' });
+
+  const handleShare = async () => {
+    const enabled = name => !!enabledFoods[name];
+    const code = encodeShare({
+      targets,
+      builtInNames: foods.filter(f => enabled(f.name)).map(f => f.name),
+      customFoods: customFoods.filter(f => enabled(f.name)),
+      amounts: Object.fromEntries(Object.entries(manualAmounts).filter(([name]) => enabled(name))),
+      batchSize,
+      batchUnit,
+    });
+    const url = shareUrl(code);
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: 'Pigeon food mix', url });
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      setShareState({ status: 'copied', url });
+      setTimeout(() => setShareState(s => (s.status === 'copied' ? { status: 'idle', url: '' } : s)), 2500);
+    } catch {
+      setShareState({ status: 'manual', url });
+    }
+  };
 
   // Add a custom food
   const handleAddRow = (e) => {
@@ -444,7 +593,29 @@ function App() {
 
   return (
     <div className="page">
-      {hasMix && targetsValid && <StatusBar result={result} targets={targets} assessment={assessment} />}
+      {/* Everything pinned to the top of the screen. */}
+      {(viewingShared || (hasMix && targetsValid)) && (
+        <div className="sticky-top">
+          {viewingShared && (
+            <div className="share-viewing" role="status">
+              <span className="share-notice-icon" aria-hidden="true">🔗</span>
+              <div className="share-notice-text">
+                <b>You're viewing a shared mix.</b> It's read-only, so nothing here is saved.
+              </div>
+              <div className="share-notice-actions">
+                <button type="button" className="button-small" onClick={customizeSharedMix}>
+                  Customize this mix
+                  {hasSavedMix && <span className="button-subtext">Replaces your saved mix</span>}
+                </button>
+                {hasSavedMix && (
+                  <button type="button" className="button-quiet" onClick={backToSavedMix}>Back to my saved mix</button>
+                )}
+              </div>
+            </div>
+          )}
+          {hasMix && targetsValid && <StatusBar result={result} targets={targets} assessment={assessment} />}
+        </div>
+      )}
 
       <main className="App">
         <header className="site-header">
@@ -455,6 +626,15 @@ function App() {
           </p>
         </header>
 
+        {shareError && (
+          <div className="share-notice share-notice-error" role="alert">
+            <span className="share-notice-text">
+              <b>This share link couldn't be read,</b> so your saved mix is shown instead.
+            </span>
+            <button type="button" className="link-button" onClick={() => setShareError(false)}>Dismiss</button>
+          </div>
+        )}
+
         {/* Step 1: Desired Nutrition */}
         <section className="card" aria-labelledby="step-1-heading" id="step-1">
           <h2 id="step-1-heading"><span className="step-number">1</span> Set your targets</h2>
@@ -462,9 +642,9 @@ function App() {
             Enter the protein, fat and fiber you want in the finished mix. All percentages are by weight, not by volume.
           </p>
           <div className="target-grid">
-            <TargetField nutrient="protein" value={protein} target={targets.protein} onChange={handleTargetChange(setProtein)} />
-            <TargetField nutrient="fat" value={fat} target={targets.fat} onChange={handleTargetChange(setFat)} />
-            <TargetField nutrient="fiber" value={fiber} target={targets.fiber} onChange={handleTargetChange(setFiber)} />
+            <TargetField nutrient="protein" value={protein} target={targets.protein} onChange={handleTargetChange(setProtein)} disabled={viewingShared} />
+            <TargetField nutrient="fat" value={fat} target={targets.fat} onChange={handleTargetChange(setFat)} disabled={viewingShared} />
+            <TargetField nutrient="fiber" value={fiber} target={targets.fiber} onChange={handleTargetChange(setFiber)} disabled={viewingShared} />
           </div>
           <details className="notes">
             <summary>About these numbers</summary>
@@ -518,6 +698,7 @@ function App() {
             <span className="selected-count">{selectedCount} selected</span>
           </div>
 
+          <fieldset className="plain-fieldset" disabled={viewingShared}>
           <div className="food-list-wrap">
             <div className="food-row food-head" aria-hidden="true">
               <span />
@@ -556,7 +737,8 @@ function App() {
                 <li className="food-empty">No foods match your search.</li>
               )}
             </ul>
-            <form className="food-row add-row" onSubmit={handleAddRow} aria-label="Add your own food">
+            {!viewingShared && (
+              <form className="food-row add-row" onSubmit={handleAddRow} aria-label="Add your own food">
               <span className="add-plus" aria-hidden="true">+</span>
               <input
                 type="text"
@@ -583,7 +765,9 @@ function App() {
               ))}
               <button type="submit" className="button-small" disabled={!addRowComplete}>Add</button>
             </form>
+            )}
           </div>
+          </fieldset>
           {addRowError && <div className="message message-error" role="alert">{addRowError}</div>}
         </section>
 
@@ -603,7 +787,7 @@ function App() {
             <div className="result-empty">No mix to show yet. Select or add foods to see a result.</div>
           ) : (
             <>
-              {Object.keys(manualAmounts).length > 0 && (
+              {Object.keys(manualAmounts).length > 0 && !viewingShared && (
                 <div className="adjusted-note" role="note">
                   <span className="adjusted-icon" aria-hidden="true">✏️</span>
                   <span className="adjusted-text">
@@ -612,6 +796,7 @@ function App() {
                   <button type="button" className="button-small" onClick={clearManualAmounts}>Reset to suggested mix</button>
                 </div>
               )}
+              <fieldset className="plain-fieldset" disabled={viewingShared}>
               <ul className="mix-list" aria-label="Mix amounts">
                 {Object.entries(result.foods).map(([food, amount]) => {
                   const value = manualAmounts[food] ?? amount;
@@ -658,6 +843,7 @@ function App() {
                   );
                 })}
               </ul>
+              </fieldset>
 
               <h3>Nutrition</h3>
               <div className="compare" role="table" aria-label="Nutrition comparison">
@@ -708,8 +894,19 @@ function App() {
             </div>
           </div>
 
+          {shareState.status === 'manual' && (
+            <div className="share-manual">
+              <label htmlFor="share-link">Copy this link to share your mix:</label>
+              <input id="share-link" type="text" readOnly value={shareState.url} onFocus={e => e.target.select()} />
+            </div>
+          )}
           <div className="card-footer">
-            <button type="button" onClick={handleReset} className="button-quiet">Start over</button>
+            {!viewingShared && (
+              <button type="button" onClick={handleReset} className="button-quiet">Start over</button>
+            )}
+            <button type="button" onClick={handleShare} className="button-small" disabled={!hasMix || !targetsValid}>
+              {shareState.status === 'copied' ? 'Link copied!' : 'Share this mix'}
+            </button>
           </div>
         </section>
 
@@ -725,6 +922,7 @@ function App() {
                 size={batchSize}
                 unit={batchUnit}
                 onSizeChange={setBatchSize}
+                disabled={viewingShared}
                 onUnitChange={setBatchUnit}
               />
             </>

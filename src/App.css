@@ -161,7 +161,124 @@ a:hover {
 .card-footer {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
   margin-top: 16px;
+}
+
+.card-footer .button-small {
+  padding: 8px 18px;
+  font-size: 1rem;
+}
+
+.share-notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  background: var(--accent-wash);
+  border: 1px solid var(--accent);
+  border-left-width: 5px;
+  border-radius: var(--radius-small);
+  padding: 10px 14px;
+  margin-bottom: 20px;
+  color: var(--ok-ink);
+}
+
+.sticky-top {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  box-shadow: 0 4px 16px rgba(61, 51, 35, 0.08);
+}
+
+/* The read-only notice, as the top row of the pinned header. */
+.share-viewing {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  background: var(--accent-wash);
+  border-bottom: 1px solid var(--accent);
+  color: var(--ok-ink);
+  padding: 8px max(16px, calc((100% - 920px) / 2));
+  font-size: 0.95rem;
+}
+
+.share-viewing .share-notice-actions .button-small,
+.share-viewing .share-notice-actions .button-quiet {
+  padding: 5px 12px;
+  font-size: 0.92rem;
+}
+
+.share-viewing .share-notice-actions .button-quiet {
+  background: var(--card);
+}
+
+.share-notice-icon {
+  font-size: 1.2rem;
+}
+
+.share-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.share-notice-actions .button-small {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 8px 16px;
+  font-size: 1rem;
+  line-height: 1.2;
+}
+
+.button-subtext {
+  font-size: 0.75rem;
+  font-weight: 400;
+  opacity: 0.9;
+}
+
+.plain-fieldset {
+  border: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+input:disabled,
+select:disabled {
+  background: var(--card-tint);
+  color: var(--ink);
+  opacity: 1;
+  cursor: default;
+}
+
+fieldset:disabled .food-pick,
+fieldset:disabled input[type='checkbox'] {
+  cursor: default;
+}
+
+.share-notice-error {
+  background: var(--error-wash);
+  border-color: var(--error-line);
+  color: var(--error-ink);
+}
+
+.share-notice-text {
+  flex: 1 1 240px;
+}
+
+.share-manual {
+  margin-top: 14px;
+  display: grid;
+  gap: 6px;
+  font-size: 0.92rem;
+}
+
+.share-manual input {
+  width: 100%;
 }
 
 .site-footer {
@@ -258,14 +375,10 @@ input[type='checkbox'] {
 /* ---------- Status bar (sticky) ---------- */
 
 .status-bar {
-  position: sticky;
-  top: 0;
-  z-index: 20;
   background: rgba(255, 253, 248, 0.94);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
   border-bottom: 1px solid var(--line);
-  box-shadow: 0 4px 16px rgba(61, 51, 35, 0.08);
   padding: 8px 16px;
 }
 
@@ -1061,6 +1174,15 @@ select:focus {
 
   .status-bar {
     padding: 6px 10px;
+  }
+
+  .share-viewing {
+    padding: 6px 10px;
+    font-size: 0.88rem;
+  }
+
+  .share-viewing .share-notice-icon {
+    display: none;
   }
 
   .chip {
